@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
-import { resolveTab, assertTopInformation, detailNameValues } from '../../scripts/form-submission-list-check.ui.spec.mjs'
+import { DETAILS_TAB_PATTERN, resolveTab, assertTopInformation, detailNameValues } from '../../scripts/form-submission-list-check.ui.spec.mjs'
 
 async function withPage(t) {
   const browser = await launchGoogleChrome()
@@ -10,6 +10,22 @@ async function withPage(t) {
   return browser.newPage()
 }
 const record = (events, callback) => runWithAssertionRecorder('form-submission-list-check', event => events.push(event), callback)
+
+test('1120 reply copy and known HK aliases locate the same tab and report the exact mismatch', async t => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ locale: 'zh-HK' })
+  for (const label of ['回饋記錄', '反饋記錄', '提報詳情']) {
+    await page.setContent(`<button class="arco-tabs-tab arco-tabs-tab-active">付款信息</button>
+      <button class="arco-tabs-tab">回饋記錄設定</button>
+      <button class="arco-tabs-tab" id="reply"><span class="submission-preview-tab-title"><span>${label}</span><span>(12)</span></span></button>`)
+    const logs = []
+    const tab = await resolveTab(page, DETAILS_TAB_PATTERN, '反馈记录页签', (...args) => logs.push(args))
+    assert.equal(await tab.getAttribute('id'), 'reply')
+    assert.deepEqual(logs.map(([level,, d]) => [level, d.expected, d.actual]),
+      label === '回饋記錄' ? [] : [['warning', '回饋記錄', label]])
+  }
+})
 
 test('three tabs select contacts by label instead of the payment tab position', async t => {
   const page = await withPage(t)

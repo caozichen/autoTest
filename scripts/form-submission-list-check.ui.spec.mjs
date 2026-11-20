@@ -23,7 +23,7 @@ const ACTION_TIMEOUT_MS = 30_000
 const SEARCH_RESPONSE_TIMEOUT_MS = 15_000
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-const DETAILS_TAB_PATTERN = /(?:提报详情|提報詳情|Submission Details?|填报详情|填報詳情|填报记录|填報記錄|反馈记录|回饋記錄|Feedback Records|Responses)/i
+export const DETAILS_TAB_PATTERN = /^(?:提报详情|提報詳情|Submission Details?|填报详情|填報詳情|填报记录|填報記錄|反馈记录|[反回]饋記錄|Feedback Records|Responses)(?:\s*[（(][\d,.\s]+[)）])?$/i
 const CONTACT_TAB_PATTERN = /(?:联系人信息|聯絡人資訊|聯繫人資訊|Contact Information)/i
 const CONTACT_TAG_PATTERN = /^(?:已关联联系人|已關聯聯絡人|已關聯聯繫人|Contact linked)$/i
 const VIEW_PATTERN = /^(?:查看|檢視|View)$/i
@@ -440,19 +440,22 @@ function filterCardLocator(page) {
 }
 
 async function resolveTab(page, pattern, message, logger = () => undefined) {
-  const tabs = page.locator('.arco-tabs-tab')
+  const tabs = page.locator('.arco-tabs-tab:visible')
   await expect.poll(() => tabs.count(), {
     message: '提报列表页应至少显示提报详情和联系人信息两个 Tab',
   }).toBeGreaterThanOrEqual(2)
   const reply = pattern === DETAILS_TAB_PATTERN
   let target = tabs.filter({ hasText: pattern })
   if (reply && !await target.count()) {
-    // The reply tab has its own tooltip. Check the active pane and its reply table
-    // before using the active tab when the label is completely unfamiliar.
-    const replyTable = page.locator('.form-activity-preview-table-toolbar:visible')
-    if (await replyTable.count() === 1) target = page.locator('.arco-tabs-tab-active:visible')
+    // The toolbar is shared with contact and registrant tabs. Dynamic column
+    // titles belong to the reply table and identify the currently active pane.
+    if (await page.locator('.submission-dynamic-column-title:visible').count()) {
+      target = tabs.and(page.locator('.arco-tabs-tab-active'))
+    }
   }
-  await flowExpect(target, `${message}必须能唯一定位，避免切换到付款等其他页面`).toHaveCount(1)
+  const unique = `${message}必须能唯一定位，避免切换到付款等其他页面`
+  await expect(target, unique).toHaveCount(1)
+  flowExpect(await target.count(), unique).toBe(1)
   const title = target.locator('.submission-preview-tab-title > span:first-child')
   const actual = await title.count() === 1 ? await title.innerText()
     : (await target.innerText()).replace(/\s*[（(][\d,.\s]+[)）]\s*$/, '').trim()

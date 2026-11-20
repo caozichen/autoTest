@@ -7,11 +7,40 @@ const fields = ['username', 'mobile', 'email'].map(type =>
   `<div class="form-field" data-component-type="${type}" data-container-path="">${type}</div>`,
 ).join('')
 
-async function withPage(t) {
+async function withPage(t, options) {
   const browser = await launchGoogleChrome()
   t.after(() => browser.close())
-  return browser.newPage()
+  return browser.newPage(options)
 }
+
+test('uses the released HK confirmation and warns on the historical spelling', async t => {
+  const page = await withPage(t, { locale: 'zh-HK' })
+  for (const text of ['確定', '確認']) {
+    await page.setContent(fields + '<button>確定</button><div role="dialog"><h2>聯絡人資訊替換確認</h2>'
+      + '<label>忽略，不替換</label><button>返回</button><button data-confirm>' + text + '</button></div>')
+    await page.locator('[data-confirm]').evaluate(button => {
+      button.onclick = () => button.closest('[role="dialog"]').remove()
+    })
+    const warnings = []
+    await chooseContactCollectionInDesigner(page, (level, message, detail) => {
+      if (level === 'warning') warnings.push(detail)
+    }, 10_000)
+    assert.deepEqual(warnings, text === '確定' ? [] : [{
+      label: '联系人信息替换确认按钮', locale: 'zh-HK', expected: '確定', actual: '確認',
+    }])
+  }
+})
+
+test('refuses to click an ambiguous HK confirmation inside the replacement dialog', async t => {
+  const page = await withPage(t, { locale: 'zh-HK' })
+  await page.setContent(fields + '<div role="dialog"><h2>聯絡人資訊替換確認</h2>'
+    + '<label>忽略，不替換</label><button>確認</button><button>確定</button></div>')
+  await page.evaluate(() => document.addEventListener('click', ({ target }) => {
+    if (target.matches('button')) document.body.dataset.clicked = 'yes'
+  }))
+  await assert.rejects(chooseContactCollectionInDesigner(page, () => {}, 6_000), /strict mode|resolved to 2 elements/i)
+  assert.equal(await page.locator('body').getAttribute('data-clicked'), null)
+})
 
 test('waits for delayed replacement dialog even when preset fields have already rendered', async t => {
   const page = await withPage(t)

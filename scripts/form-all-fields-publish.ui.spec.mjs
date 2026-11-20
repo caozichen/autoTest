@@ -1,7 +1,7 @@
 import { createBlankForm } from './support/form-create-entry.mjs'
 import { getFormListRecords } from './support/form-list-response.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
-import { resolveAdminLocale } from './support/admin-locale.mjs'
+import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './support/ui-readiness.mjs'
 import { waitForDesignerReady } from './support/form-designer-ready.mjs'
 import { openFormSettingsMenu, openFormSettingsStep } from './support/form-navigation.mjs'
@@ -620,8 +620,11 @@ async function chooseContactCollectionInDesigner(page, logger, timeoutMs = scale
       await clickWhenReady(replaceDialog.getByText(/忽略，不替换|忽略，不替換/, { exact: true }), { timeout: remaining() })
       await waitForContactPageReady(page, remaining)
       if (!await replaceDialog.isVisible()) continue
-      const confirm = replaceDialog.getByRole('button', { name: /^(确定|確認|确认|OK)$/i })
+      const confirm = replaceDialog.getByRole('button', { name: /^(确定|確定|確認|确认|OK)$/i })
       await flowExpect(confirm, '联系人替换确认按钮应完成加载并可点击').toBeEnabled({ timeout: remaining() })
+      await warnFixedCopy(page, logger, '联系人信息替换确认按钮', await confirm.innerText(), {
+        'zh-CN': '确定', 'zh-HK': '確定', 'en-US': 'OK',
+      })
       logger('info', '联系人弹窗已稳定，点击最终确认')
       await clickWhenReady(confirm, { timeout: remaining() })
       await replaceDialog.waitFor({ state: 'hidden', timeout: remaining() })

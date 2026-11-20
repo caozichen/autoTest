@@ -1264,6 +1264,46 @@ test('matches rendered rich-text descriptions using browser textContent semantic
   assert.equal(textContentFromHtml('Hello <strong>world</strong>'), 'Hello world')
 })
 
+test('custom feedback labels use the admin locale and old copy warns without breaking editor validation', async t => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('http://translation.fixture/', route => route.fulfill({ contentType: 'text/html', body: '<html></html>' }))
+  await page.goto('http://translation.fixture/')
+  const unit = {
+    unit_key: 'feedback-body', section_key: 'customized_feedback', field_path: 'notification_config.customized_feedback.body',
+    source_text: '反馈', translated_text: 'Feedback', editor_type: 'plain_text', status: 'translated',
+  }
+  const workspace = { sections: [{ section_key: 'customized_feedback', units: [unit] }], units: [unit] }
+  for (const [locale, sectionLabel, fieldLabel, expectedWarnings] of [
+    ['zh-HK', '自訂回饋', '自訂回饋內容', []],
+    ['zh-HK', '自訂反饋', '自訂反饋內容', [['自訂回饋', '自訂反饋'], ['自訂回饋內容', '自訂反饋內容']]],
+    ['zh-CN', '自定义反馈', '自定义反馈内容', []],
+    ['en-US', 'Custom feedback', 'Custom feedback content', []],
+  ]) {
+    await page.evaluate(({ locale, sectionLabel, fieldLabel }) => {
+      localStorage.setItem('arco-locale', locale)
+      document.body.innerHTML = `
+        <nav><button class="target-language-tab"><span class="target-language-tab__title">English</span></button></nav>
+        <button class="section-nav__item"><span class="section-nav__title">Messaging</span><span class="section-nav__meta">${sectionLabel}<span>1/1</span></span></button>
+        <article class="translation-unit translation-unit--translated" id="translation-unit-feedback-body">
+          <div class="translation-unit__field"><strong>${fieldLabel}</strong><code>notification_config.customized_feedback.body</code></div>
+          <div class="source-column"><textarea readonly>反馈</textarea></div><div class="target-column"><textarea>Feedback</textarea></div>
+        </article>`
+      const tab = document.querySelector('.target-language-tab')
+      tab.onclick = () => tab.classList.add('target-language-tab--active')
+    }, { locale, sectionLabel, fieldLabel })
+    const warnings = []
+    const assertions = []
+    await runWithAssertionRecorder('form-multilingual-translation-publish', entry => assertions.push(entry), () =>
+      assertTranslationEditorMatchesWorkspace(page, workspace, 'en_US', (level, message, details) => {
+        if (level === 'warning') warnings.push([details.expected, details.actual])
+      }))
+    assert.deepEqual(warnings, expectedWarnings)
+    assert.deepEqual(assertions.filter(entry => entry.status === 'failed'), [])
+  }
+})
+
 test('compares rich-text translation editors consistently across paragraphs, lists, and inline formatting', async (t) => {
   const browser = await launchGoogleChrome()
   t.after(() => browser.close())

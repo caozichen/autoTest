@@ -190,18 +190,35 @@ export async function configureAgreement({ page, formId, content, inspectBusines
   return { enabled: true, name: content.name, body, readBeforeFill: false, configKey, savedParameters, storedParameters, compatibility }
 }
 
-export async function configureFeedback({ page, formId, content, imagePath, uploadImage, inspectBusinessResponse, readForm, logger }) {
-  const header = page.locator('section > header').filter({ has: page.locator('svg.lucide-circle-check') })
-  const structuralSwitch = header.getByRole('switch')
-  const toggle = await structuralSwitch.count() ? structuralSwitch
-    : page.getByRole('switch', { name: /^(启用自定义反馈|啟用自訂[反回]饋|Enable custom feedback)$/i })
+export async function openFeedbackEditor(page, logger) {
+  const headers = page.locator('section > header')
+  const header = headers.filter({ has: page.locator('svg.lucide-circle-check') })
+    .or(headers.filter({ has: page.getByRole('heading', { name: /^(自定义反馈|自訂[反回]饋|Custom feedback)$/i }) }))
+    .or(headers.filter({ has: page.getByRole('switch', { name: /^(启用自定义反馈|啟用自訂[反回]饋|Enable custom feedback)$/i }) }))
+  await flowExpect(header, '自定义反馈区块必须唯一').toHaveCount(1)
+  const heading = header.getByRole('heading')
+  const toggle = header.getByRole('switch')
+  await warnFixedCopy(page, logger, '自定义反馈标题', await heading.innerText(),
+    { 'zh-CN': '自定义反馈', 'zh-HK': '自訂回饋', 'en-US': 'Custom feedback' })
   await flowExpect(toggle, '自定义反馈开关应唯一可见').toBeVisible()
-  const section = toggle.locator('xpath=ancestor::section[1]')
   await warnFixedCopy(page, logger, '自定义反馈开关', await toggle.getAttribute('aria-label'),
     { 'zh-CN': '启用自定义反馈', 'zh-HK': '啟用自訂回饋', 'en-US': 'Enable custom feedback' })
   await setSwitch(toggle, true, '自定义反馈')
-  const editorRoot = page.locator('.message-custom-feedback__editor')
-  if (!await editorRoot.isVisible()) await clickWhenReady(section.getByRole('button', { name: /编辑|編輯|Edit/i }))
+  const section = header.locator('..')
+  const editorRoot = section.locator('.message-custom-feedback__editor')
+  const edit = section.getByRole('button').filter({ has: page.locator('svg.lucide-square-pen') })
+    .or(section.getByRole('button', { name: /^(编辑(?:自定义反馈内容)?|編輯(?:自訂[反回]饋內容)?|Edit(?: custom feedback content)?)$/i }))
+  await flowExpect(editorRoot.or(edit).filter({ visible: true }).first(), '自定义反馈应显示编辑器或编辑入口').toBeVisible()
+  if (!await editorRoot.isVisible()) {
+    await warnFixedCopy(page, logger, '自定义反馈编辑按钮', await edit.getAttribute('aria-label'),
+      { 'zh-CN': '编辑自定义反馈内容', 'zh-HK': '編輯自訂回饋內容', 'en-US': 'Edit custom feedback content' })
+    await clickWhenReady(edit)
+  }
+  return { section, editorRoot }
+}
+
+export async function configureFeedback({ page, formId, content, imagePath, uploadImage, inspectBusinessResponse, readForm, logger }) {
+  const { section, editorRoot } = await openFeedbackEditor(page, logger)
   const editor = editorRoot.locator('.ProseMirror[contenteditable="true"]')
   await pasteSettingsRichText(editor, content.body, '自定义反馈')
   // Cover the enabled basic text styles, both list types, alignment, and links.

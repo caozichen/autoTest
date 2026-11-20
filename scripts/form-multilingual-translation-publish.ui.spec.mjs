@@ -1,7 +1,7 @@
 import { getFormListRecords } from './support/form-list-response.mjs'
 import { assertPublicLanguageControl, inspectLanguageControlVariants } from './support/public-language-control.mjs'
 import { createPageCompletionTracker, isRequiredPageRequest, waitForPageResponsesBeforeNavigation } from './support/page-response-completion.mjs'
-import { resolveAdminLocale } from './support/admin-locale.mjs'
+import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { clickWhenReady, observeUiReadiness } from './support/ui-readiness.mjs'
 import { publicOriginForSite } from '../shared/form-environment.mjs'
 import { isSystemItem } from './support/form-link-contract.mjs'
@@ -1585,6 +1585,14 @@ async function assertTranslationEditorMatchesWorkspace(page, workspace, language
 
   for (const section of workspace.sections) {
     const navItem = await navigateToWorkspaceSection(page, workspace, section.section_key)
+    if (section.section_key === 'customized_feedback') {
+      // The navigation subtitle and the translated/total counter share a container.
+      const subtitle = await navItem.evaluate(button => Array.from(button.querySelector('.section-nav__meta')?.childNodes ?? [])
+        .filter(node => node.nodeType === Node.TEXT_NODE)
+        .map(node => node.textContent).join('').trim())
+      await warnFixedCopy(page, logger, '翻译导航自定义反馈分区', subtitle,
+        { 'zh-CN': '自定义反馈', 'zh-HK': '自訂回饋', 'en-US': 'Custom feedback' })
+    }
     if (section.units.length === 0) {
       expect(section.units, `${language} ${section.section_key} 应包含可翻译单元`).not.toHaveLength(0)
       continue
@@ -1599,6 +1607,11 @@ async function assertTranslationEditorMatchesWorkspace(page, workspace, language
         unitLocator,
         `${language} ${section.section_key}/${unit.field_path} 翻译单元必须渲染，才能逐项核对`,
       ).toBeVisible()
+      if (unit.field_path === 'notification_config.customized_feedback.body') {
+        const fieldName = await unitLocator.evaluate(article => article.querySelector('.translation-unit__field strong')?.textContent)
+        await warnFixedCopy(page, logger, '翻译编辑器自定义反馈字段', fieldName,
+          { 'zh-CN': '自定义反馈内容', 'zh-HK': '自訂回饋內容', 'en-US': 'Custom feedback content' })
+      }
       await waitForRenderedTargetText(unitLocator, unit, language)
     }
 
