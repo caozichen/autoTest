@@ -683,7 +683,7 @@ export function createRunnerServer({
     },
   })
 
-  const server = createServer(async (request, response) => {
+  async function handleRequest(request, response) {
   const origin = request.headers.origin || ''
   if (origin && !allowedOrigins.has(origin)) {
     sendJson(response, 403, { error: 'Runner 仅允许本地 AutoTest 页面调用' })
@@ -1202,7 +1202,32 @@ export function createRunnerServer({
   }
 
   sendJson(response, 404, { error: '接口不存在' }, origin)
+  }
+
+  let restarting = false
+  let pendingWrites = 0
+  const server = createServer(async (request, response) => {
+    if (restarting) {
+      const origin = request.headers.origin
+      sendJson(response, 503, { error: 'Runner 正在重新运行，请稍后重试' }, allowedOrigins.has(origin) ? origin : '')
+      return
+    }
+    const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+    if (isWrite) pendingWrites += 1
+    try {
+      await handleRequest(request, response)
+    } finally {
+      if (isWrite) pendingWrites -= 1
+    }
   })
+  server.closeForRestart = () => {
+    const hasUnfinishedScript = [...activeRuns.values()].some(run =>
+      !run.settled || (run.result && !run.pipelineManaged && !run.historyPersisted))
+    if (pendingWrites || hasUnfinishedScript || pipelineRunner.list().length) return false
+    restarting = true
+    server.close()
+    return true
+  }
   let releaseRejectionGuard = null
   let maintenanceTimer = null
   let maintenanceRunning = false
@@ -1250,6 +1275,16 @@ if (isMainModule) {
   const host = DEFAULT_HOST
   const port = Number(process.env.AUTOTEST_RUNNER_PORT || DEFAULT_PORT)
   const server = createRunnerServer()
+  if (process.send) {
+    process.on('message', message => {
+      if (message?.type !== 'restart-if-idle') return
+      if (!server.closeForRestart()) {
+        process.send({ type: 'restart-refused', error: 'Runner 有任务执行或数据正在保存，请稍后再试' })
+      } else {
+        server.once('close', () => process.disconnect())
+      }
+    })
+  }
   server.listen(port, host, () => {
     console.log(`[runner] Playwright runner: http://${host}:${port}`)
   })

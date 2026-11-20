@@ -2,6 +2,7 @@ import { expect } from './recorded-expect.mjs'
 import { expect as flowExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { clickWhenReady } from './ui-readiness.mjs'
 import { openFormSettingsMenu } from './form-navigation.mjs'
+import { pasteSettingsRichText } from './form-post-collection-settings.mjs'
 
 const DAY_MS = 86_400_000
 const DATE_TIME = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
@@ -28,12 +29,49 @@ export function resolveSubmissionPeriod(variables = {}, now = Date.now()) {
   return { startTime, endTime, timeRange: 'in_progress' }
 }
 
+export function createPeriodRegression(formId, now = Date.now()) {
+  const tips = {
+    not_open_message: { title: '填报尚未开始', text: `开始后再来填写 · ${formId}` },
+    already_closed_message: { title: '填报已经结束', text: `感谢关注本次填报 · ${formId}` },
+  }
+  const window = (start, end) => ({
+    startTime: `${shanghaiDay(now + start * DAY_MS)} 00:00:00`,
+    endTime: `${shanghaiDay(now + end * DAY_MS)} 23:59:59`,
+  })
+  return { tips, closed: window(-3, -2), upcoming: window(2, 3) }
+}
+
+function tipHtml(tip) {
+  return `<p><strong>${tip.title}</strong></p><p>${tip.text}</p>`
+}
+
+function assertTimeRule(rule, period, label) {
+  const expected = { enabled: 1, start_time: period.startTime, end_time: period.endTime }
+  const actual = { enabled: Number(rule?.enabled), start_time: rule?.start_time, end_time: rule?.end_time }
+  for (const [key, tip] of Object.entries(period.tips ?? {})) {
+    actual[key] = rule?.[key]
+    expected[key] = tipHtml(tip)
+  }
+  expect(actual, `${label}填报时间及提示正文应完整保存`).toEqual(expected)
+  flowExpect(actual, `${label}填报时间及提示格式必须正确`).toEqual(expected)
+}
+
+export async function assertPeriodRejection(page, body, { key, tips, submitting = false }) {
+  const code = { not_open_message: 90003, already_closed_message: 90004 }[key]
+  const tip = tips[key]
+  flowExpect(Number(body?.code), '时间限制应返回对应业务码').toBe(code)
+  flowExpect(body?.message, '时间限制应返回本次发布的富文本').toBe(tipHtml(tip))
+  const root = submitting ? page.getByRole('dialog') : page
+  const rendered = root.locator('.fb-richtext-view').filter({ hasText: tip.text })
+  await expect(rendered.locator('strong'), '时间提示的加粗标题应显示').toHaveText(tip.title)
+  await flowExpect(rendered.locator('p').last(), '时间提示应实际渲染第二段正文').toHaveText(tip.text)
+  await flowExpect(rendered, '时间提示应可见').toBeVisible()
+  await flowExpect(page.locator('[data-submit-status="success"]'), '受时间限制时不得显示成功态').toHaveCount(0)
+}
+
 export function assertSubmissionPeriod(form, period, label) {
   const rule = form?.submit_config?.time_range_close_rule
-  const actual = { enabled: Number(rule?.enabled), startTime: rule?.start_time, endTime: rule?.end_time }
-  const expected = { enabled: 1, startTime: period.startTime, endTime: period.endTime }
-  expect(actual, `${label}填报时间配置应完整保存`).toEqual(expected)
-  flowExpect(actual, `${label}填报时间配置必须与本次设置一致`).toEqual(expected)
+  assertTimeRule(rule, period, label)
   flowExpect(form.start_time, `${label}列表筛选使用的开始时间必须同步`).toBe(period.startTime)
   flowExpect(form.end_time, `${label}列表筛选使用的结束时间必须同步`).toBe(period.endTime)
 }
@@ -75,6 +113,14 @@ export async function configureSubmissionPeriod({ page, formId, period, readForm
   await flowExpect(dates, '开始与结束时间应各有一个日期控件').toHaveCount(2)
   await chooseDateTime(page, dates.nth(0).locator('button').first(), period.startTime)
   await chooseDateTime(page, dates.nth(1).locator('button').first(), period.endTime)
+  if (period.tips) {
+    const editors = section.locator('.ProseMirror[contenteditable="true"]')
+    await flowExpect(editors, '未开始和已结束提示均应使用富文本编辑器').toHaveCount(2)
+    for (const [index, key] of ['not_open_message', 'already_closed_message'].entries()) {
+      const tip = period.tips[key]
+      await pasteSettingsRichText(editors.nth(index), tipHtml(tip), tip.title)
+    }
+  }
   const [response] = await Promise.all([
     page.waitForResponse(response => response.request().method() === 'PUT'
       && new URL(response.url()).pathname.endsWith(`/be/form/${formId}/config`), { timeout: scaleTimeout(30_000) }),
@@ -83,8 +129,7 @@ export async function configureSubmissionPeriod({ page, formId, period, readForm
   const outcome = await inspectBusinessResponse(response, '保存填报开始和结束时间')
   flowExpect(outcome.succeeded, '填报时间保存必须成功').toBe(true)
   const submitted = response.request().postDataJSON()?.submit_config?.time_range_close_rule
-  flowExpect({ enabled: Number(submitted?.enabled), start_time: submitted?.start_time, end_time: submitted?.end_time },
-    '时间保存请求必须携带本次完整时间段').toEqual({ enabled: 1, start_time: period.startTime, end_time: period.endTime })
+  assertTimeRule(submitted, period, '设置保存请求')
   assertSubmissionPeriod(await readForm(), period, '草稿回读')
   logger('success', '填报开始和结束时间已通过页面设置并独立回读', period)
   return period

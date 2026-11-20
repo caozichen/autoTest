@@ -2,7 +2,7 @@
 import { formatDateTime } from '@/utils/date-time'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { Connection, VideoPlay } from '@element-plus/icons-vue'
+import { Connection, RefreshRight, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
 import type { RunnerServiceState } from '@/services/system/runner-control-service'
@@ -14,7 +14,7 @@ import { useRunnerResourcesStore } from '@/stores/runner-resources'
 const { autoRefreshEnabled } = storeToRefs(useRunnerResourcesStore())
 const runner = shallowRef<RunnerServiceState | null>(null)
 const checking = ref(true)
-const starting = ref(false)
+const pendingAction = ref<'start' | 'restart' | null>(null)
 const resources = shallowRef<RunnerResourceSnapshot | null>(null)
 const resourceError = ref<string | null>(null)
 const collecting = ref(false)
@@ -31,8 +31,8 @@ function canAutoRefresh(): boolean {
   return !disposed && autoRefreshEnabled.value && document.visibilityState !== 'hidden'
 }
 
-async function refreshResources(automatic = false): Promise<void> {
-  if (disposed || collecting.value) return
+async function refreshResources(automatic = false): Promise<RunnerServiceState | undefined> {
+  if (disposed || collecting.value || pendingAction.value) return
   clearRefreshTimer()
   const controller = new AbortController()
   collection = { controller, automatic }
@@ -51,6 +51,7 @@ async function refreshResources(automatic = false): Promise<void> {
       const error = snapshot.status === 'rejected' ? snapshot.reason : status.status === 'rejected' ? status.reason : null
       resourceError.value = error instanceof Error ? error.message : 'Runner 资源采集失败'
     }
+    return status.status === 'fulfilled' ? status.value : undefined
   } finally {
     collecting.value = false
     collection = null
@@ -77,7 +78,7 @@ const statusLabel = computed(() => {
   return runner.value?.status === 'online' ? '在线' : '离线'
 })
 const buttonLabel = computed(() => {
-  if (starting.value) return '正在启动'
+  if (pendingAction.value === 'start') return '正在启动'
   return runner.value?.status === 'online' ? 'Runner 已运行' : '启动 Runner'
 })
 const checkedAt = computed(() => {
@@ -97,20 +98,29 @@ async function refreshStatus(signal?: AbortSignal): Promise<RunnerServiceState> 
   }
 }
 
-async function startRunner(): Promise<void> {
-  if (starting.value || runner.value?.status === 'online') return
-  starting.value = true
+async function controlRunner(action: 'start' | 'restart'): Promise<void> {
+  if (pendingAction.value || collecting.value || checking.value) return
+  if ((action === 'restart') !== (runner.value?.status === 'online')) return
+  clearRefreshTimer()
+  pendingAction.value = action
+  let successMessage: string | undefined
   try {
-    const result = await services.runnerControl.start()
-    const latestState = await refreshStatus()
-    if (latestState.status !== 'online') throw new Error('启动命令已完成，但 Runner 仍未通过健康检查')
-    await refreshResources()
-    ElMessage.success(result.status === 'already-running' ? 'Runner 已经在线' : 'Runner 已启动')
+    if (action === 'restart') {
+      await services.runnerControl.restart()
+      successMessage = 'Runner 已重新启动'
+    } else {
+      const result = await services.runnerControl.start()
+      successMessage = result.status === 'already-running' ? 'Runner 已经在线' : 'Runner 已启动'
+    }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : 'Runner 启动失败')
-    await refreshStatus()
+    if (!disposed) ElMessage.error(error instanceof Error ? error.message : 'Runner 操作失败')
   } finally {
-    starting.value = false
+    pendingAction.value = null
+  }
+  const state = await refreshResources()
+  if (successMessage && !disposed) {
+    if (state?.status === 'online') ElMessage.success(successMessage)
+    else ElMessage.error('操作已完成，但 Runner 尚未通过健康检查')
   }
 }
 
@@ -160,16 +170,24 @@ onBeforeUnmount(() => {
         </div>
       </dl>
 
-      <el-button
-        type="primary"
-        size="large"
-        :icon="VideoPlay"
-        :loading="starting"
-        :disabled="checking || runner?.status === 'online'"
-        @click="startRunner"
-      >
-        {{ buttonLabel }}
-      </el-button>
+      <div class="runner-control__actions">
+        <el-button
+          type="primary" size="large" :icon="VideoPlay"
+          :loading="pendingAction === 'start'"
+          :disabled="checking || collecting || !!pendingAction || runner?.status === 'online'"
+          @click="controlRunner('start')"
+        >
+          {{ buttonLabel }}
+        </el-button>
+        <el-button
+          v-if="runner?.status === 'online'"
+          type="primary" size="large" :icon="RefreshRight" title="重新启动本地 Runner 服务"
+          :loading="pendingAction === 'restart'" :disabled="collecting || !!pendingAction"
+          @click="controlRunner('restart')"
+        >
+          {{ pendingAction === 'restart' ? '正在重启' : '重新运行' }}
+        </el-button>
+      </div>
     </section>
     <RunnerResourcesPanel
       :snapshot="resources" :loading="collecting" :error="resourceError" :auto-refresh-enabled="autoRefreshEnabled"
@@ -180,6 +198,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .system-settings {
+  container-type: inline-size;
   min-width: 0;
   color: var(--color-text-primary, #1f2a44);
   background: var(--color-bg-page, #f3f6fb);
@@ -333,11 +352,21 @@ onBeforeUnmount(() => {
 }
 
 .runner-control :deep(.el-button) {
-  min-width: 136px;
   height: 36px;
   padding: 0 16px;
   border-radius: 5px;
   font-size: 13px;
+}
+
+.runner-control__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.runner-control__actions :deep(.el-button) {
+  margin-left: 0;
 }
 
 .runner-control :deep(.el-button--primary) {
@@ -356,7 +385,7 @@ onBeforeUnmount(() => {
   background: var(--color-bg-subtle, #f8fafc);
 }
 
-@media (max-width: 1280px) {
+@container (max-width: 1050px) {
   .runner-control {
     grid-template-columns: minmax(240px, 1fr) auto;
     gap: 18px 24px;
@@ -367,14 +396,14 @@ onBeforeUnmount(() => {
     grid-row: 2;
   }
 
-  .runner-control :deep(.el-button) {
+  .runner-control__actions {
     grid-column: 2;
     grid-row: 2;
     align-self: end;
   }
 }
 
-@media (max-width: 700px) {
+@container (max-width: 700px) {
   .runner-control {
     grid-template-columns: 1fr;
     gap: 16px;
@@ -395,10 +424,9 @@ onBeforeUnmount(() => {
     border-left: 0;
   }
 
-  .runner-control :deep(.el-button) {
+  .runner-control__actions {
     grid-column: auto;
     grid-row: auto;
-    width: 100%;
   }
 }
 </style>

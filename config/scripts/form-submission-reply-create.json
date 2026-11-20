@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "revision": 1,
+  "revision": 2,
   "id": "form-submission-reply-create",
   "name": "手动创建提报信息",
-  "description": "通过后台手动创建提报页面加载前序脚本发布的全题型表单，校验单页创建态、必填与格式边界，填写全部题型并验证唯一创建请求、动态字段载荷、成功详情回显及全部接口和静态资源健康。",
+  "description": "通过后台手动创建提报页面加载前序脚本发布的全题型表单，校验单页创建态、必填与格式边界，填写全部题型并验证唯一创建请求、动态字段载荷、成功详情回显及全部接口和静态资源健康。 启用增强契约时填写补充文字，并核对管理员代填不占公开选项名额。",
   "directory": "scripts",
   "entryFile": "form-submission-reply-create.ui.spec.mjs",
   "timeoutMs": 300000,
@@ -46,5 +46,5 @@
     "P0"
   ],
   "createdAt": "2026-09-09T04:00:00.000Z",
-  "updatedAt": "2026-09-09T04:00:00.000Z"
+  "updatedAt": "2026-11-17T06:43:00.000Z"
 }

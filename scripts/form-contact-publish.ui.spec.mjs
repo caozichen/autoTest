@@ -1,3 +1,4 @@
+import { createBlankForm } from './support/form-create-entry.mjs'
 import { scaleTimeout } from './support/environment-timeouts.mjs'
 import { expect } from './support/recorded-expect.mjs'
 import { openFormSettingsMenu, openFormSettingsStep } from './support/form-navigation.mjs'
@@ -329,15 +330,7 @@ export async function run({
     await expect(page, 'Token 生效后不应跳转登录页').not.toHaveURL(/\/login(?:[/?#]|$)/)
 
     networkObserver.setPhase('创建空白表单')
-    const createResponse = await waitForApiResponse(
-      page,
-      '/be/form',
-      () => page.getByText(/从空白表单开始|從空白表[單格]開始/, { exact: true }).click(),
-      '通过页面创建空白表单',
-    )
-    await page.waitForURL(/\/form-activity\/designer\?[^#]*id=/, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-    formId = new URL(page.url()).searchParams.get('id') || String(createResponse.body?.data?.id ?? '')
-    if (!formId) throw new Error('创建表单后 URL 或响应中未返回表单 id')
+    formId = await createBlankForm(page, logger)
     logger('success', '已通过页面进入表单设计器', { formId })
 
     networkObserver.setPhase('设计联系人字段')

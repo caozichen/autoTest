@@ -114,6 +114,7 @@ async function createFixtureRun(t, {
   scenario = 'success',
   locale = 'zh-TW',
   submissionFailureFilterKey = '',
+  submissionFailureStatuses = [],
   submissionBusinessFailureFilterKey = '',
   assertionMode = 'full',
   extendedFields = false,
@@ -125,6 +126,7 @@ async function createFixtureRun(t, {
   channelDropdownBehavior = '',
   remarkAddControl = '',
   submissionTab = '',
+  adminLocale = 'zh-CN',
 } = {}) {
   const fixture = createSubmissionListFixture({
     formId: `list-check-${scenario}`,
@@ -144,6 +146,8 @@ async function createFixtureRun(t, {
   }
   const artifactRoot = await mkdtemp(join(tmpdir(), `autotest-submission-list-${scenario}-`))
   const observedRequests = []
+  let failedSearchUrl
+  let failureCount = 0
   let listDocumentCount = 0
   let contactDateSearchSeen = false
   let lateContactResetCompleted = false
@@ -213,8 +217,12 @@ async function createFixtureRun(t, {
       }
       if (request.method === 'GET' && url.pathname === `/api/be/form/${fixture.formId}/submission`) {
         if (submissionFailureFilterKey && filterKeys(url).includes(submissionFailureFilterKey)) {
-          sendJson(response, { code: 50301, message: 'fixture submission search failed' }, 503)
-          return
+          failedSearchUrl ??= request.url
+          if (request.url === failedSearchUrl && failureCount < submissionFailureStatuses.length) {
+            sendJson(response, { code: 50301, message: 'fixture submission search failed' },
+              submissionFailureStatuses[failureCount++])
+            return
+          }
         }
         if (
           submissionBusinessFailureFilterKey
@@ -339,6 +347,7 @@ async function createFixtureRun(t, {
       apiBaseUrl: `${siteBaseUrl}/api`,
       requestPath: `/form-activity/submission/preview?id=${fixture.formId}`,
       variables: {
+        ADMIN_LOCALE: adminLocale,
         FORM_ID: fixture.formId,
         SUBMISSION_ID: fixture.submissionId,
         SUBMISSION_ASSERTIONS: assertionMode === 'empty'
@@ -369,6 +378,7 @@ async function createFixtureRun(t, {
     token,
     artifactRoot,
     observedRequests,
+    failedSearchUrl,
     listDocumentCount,
     lateContactResetCompleted,
   }
@@ -733,13 +743,21 @@ test('checks current feedback record tab with counts, all 24 basic and 20 search
   assert.ok(result.logs.some((log) => log.message.includes('目标记录该字段为空')))
 })
 
-for (const [locale, submissionTab] of [['zh-TW', '回饋記錄'], ['en', 'Feedback Records']]) {
-  test(`checks renamed ${locale} feedback tab through contact switching and detail verification`, async (t) => {
+for (const [locale, adminLocale, submissionTab, warns] of [
+  ['zh-TW', 'zh-HK', '回饋記錄', false],
+  ['en', 'en-US', 'Feedback Records', false],
+  ['zh-TW', 'zh-HK', 'Responses', true],
+  ['zh-TW', 'zh-HK', 'Feedback Records', true],
+]) {
+  test(`checks ${adminLocale} feedback tab "${submissionTab}" through contact switching and detail verification`, async (t) => {
     const { result, observedRequests, fixture } = await createFixtureRun(t, {
-      scenario: `feedback-${locale}`, locale, submissionTab,
+      scenario: `feedback-${locale}`, locale, adminLocale, submissionTab,
     })
     assert.equal(result.ok, true, [result.error, JSON.stringify(failureAssertions(result))].filter(Boolean).join('\n'))
     assert.equal(result.result.submissionId, fixture.submissionId)
+    const warnings = result.logs.filter(log => log.level === 'warning' && log.message.includes('固定文案不符：反馈记录页签'))
+    assert.equal(warnings.length, warns ? 1 : 0)
+    if (warns) assert.ok(warnings[0].message.includes(`期望「回饋記錄」，实际「${submissionTab}」`))
     assert.equal(result.result.submissionSearchCount, SUBMISSION_SEARCH_FIELDS.length)
     assert.equal(result.result.contactSearchCount, 3)
     assert.ok(observedRequests.some(({ path }) => path === `/api/be/form/${fixture.formId}/submission/${fixture.submissionId}`))
@@ -883,46 +901,41 @@ test('reports a first-party stylesheet failure while still completing the read-o
   )))
 })
 
-test('records one exact submission search HTTP failure and completes the remaining read-only checks', async (t) => {
-  const failedKey = SEARCHABLE_SUBMISSION_FIELDS[4].filterKey
-  const {
-    result,
-    fixture,
-    observedRequests,
-  } = await createFixtureRun(t, {
-    scenario: 'api-failure',
-    submissionFailureFilterKey: failedKey,
+for (const { scenario, statuses, recovers } of [
+  { scenario: 'api-recovery', statuses: [503], recovers: true },
+  { scenario: 'api-failure', statuses: [502, 503, 504], recovers: false },
+]) {
+  test(`retries only the same failing submission search: ${scenario}`, async t => {
+    const { result, observedRequests, failedSearchUrl } = await createFixtureRun(t, {
+      scenario,
+      submissionFailureFilterKey: SEARCHABLE_SUBMISSION_FIELDS[4].filterKey,
+      submissionFailureStatuses: statuses,
+    })
+    assert.ok(failedSearchUrl)
+    const attempts = observedRequests.filter(request => request.path === failedSearchUrl)
+    assert.equal(attempts.length, recovers ? 2 : 3)
+    assert.ok(attempts.every(request => request.method === 'GET'))
+    assert.ok(observedRequests.filter(request => request.path.startsWith('/api/'))
+      .every(request => request.method === 'GET'))
+    const evidence = result.apiResponses.filter(entry => entry.phase === '业务接口重试')
+    assert.deepEqual(evidence.map(entry => entry.status), statuses)
+    assert.equal(evidence.filter(entry => entry.warning).length, recovers ? 1 : 2)
+    const warnings = result.logs.filter(entry => entry.level === 'warning' && entry.message.includes('可能存在网络波动问题'))
+    assert.equal(warnings.length, recovers ? 1 : 2)
+    if (recovers) {
+      assert.equal(result.status, 'passed', result.error)
+      assert.equal(result.result.successfulSubmissionSearchCount, SUBMISSION_SEARCH_FIELDS.length)
+      assert.equal(result.result.contactSearchCount, 3)
+      assert.ok(result.apiResponses.some(entry => entry.status === 200 &&
+        new URL(entry.url).pathname + new URL(entry.url).search === failedSearchUrl))
+    } else {
+      assert.equal(result.status, 'failed', result.error)
+      assert.notEqual(result.continuePipeline, true)
+      assert.match(result.error, /连续 3 次未返回 HTTP 200/)
+      assert.match(result.error, /502、503、504/)
+    }
   })
-
-  assert.equal(result.ok, false)
-  assert.equal(result.status, 'partial')
-  assert.equal(result.continuePipeline, true)
-  assert.equal(result.result.status, 'checked')
-  assert.equal(
-    result.result.successfulSubmissionSearchCount,
-    SUBMISSION_SEARCH_FIELDS.length - 1,
-  )
-  assert.ok(result.apiResponses.some((entry) => entry.status === 503))
-  const failedSearchIndex = observedRequests.findIndex(({ method, path }) => {
-    const url = requestUrl({ path })
-    return method === 'GET'
-      && url.pathname === `/api/be/form/${fixture.formId}/submission`
-      && filterKeys(url).includes(failedKey)
-  })
-  assert.ok(failedSearchIndex >= 0)
-  assert.equal(
-    observedRequests.slice(failedSearchIndex + 1).some(({ method, path }) => (
-      method !== 'GET' && path.startsWith('/api/')
-    )),
-    false,
-    '筛选结果不确定后不得以写请求恢复或制造测试数据',
-  )
-  assert.ok(failureAssertions(result).some(({ name, error }) => (
-    /HTTP|接口|固定电话|network/i.test(`${name} ${error ?? ''}`)
-  )))
-  const screenshots = result.artifacts.filter(({ type }) => type === 'screenshot')
-  assert.equal(screenshots.length, 0, '单项功能失败应继续覆盖后续项目，不应提前中断并截图')
-})
+}
 
 test('rejects an HTTP 200 submission search response whose business code is nonzero', async (t) => {
   const failedKey = SEARCHABLE_SUBMISSION_FIELDS[8].filterKey

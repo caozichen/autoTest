@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "revision": 1,
+  "revision": 2,
   "id": "form-all-fields-publish-mainland",
   "name": "创建完整表单（内地版）",
-  "description": "适配内地环境联系人流程，创建三页全题型表单；共用必填及题型限制、头图配色、协议、分类标签、管理者和用户邮件通知、富文本反馈、推广和分享渠道；先发布表单，再检查预览并输出联动参数，供后续多语言翻译和发布使用。",
+  "description": "适配内地环境联系人流程，创建三页全题型表单；共用必填及题型限制、头图配色、协议、分类标签、管理者和用户邮件通知、富文本反馈、推广和分享渠道；先发布表单，再检查预览并输出联动参数，供后续多语言翻译和发布使用。 同时通过原 UI 配置选项名额/补充、结果展示、姓名邮箱查询和查看二维码。",
   "directory": "scripts",
   "entryFile": "form-all-fields-publish-mainland.ui.spec.mjs",
   "timeoutMs": 600000,
@@ -40,5 +40,5 @@
     "P0"
   ],
   "createdAt": "2026-09-10T09:00:00.000Z",
-  "updatedAt": "2026-09-10T09:00:00.000Z"
+  "updatedAt": "2026-11-17T06:43:00.000Z"
 }

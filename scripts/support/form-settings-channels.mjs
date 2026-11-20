@@ -68,6 +68,21 @@ export function assertClassificationTagOptionsAvailable(selectedCategory, select
   return true
 }
 
+export function assertShareChannelPersistence(persisted, submitted) {
+  // IDs and server metadata are read-only. iframe is writable in 1112, but
+  // older deployments omit it from the save request altogether.
+  expect(Array.isArray(persisted), '分享渠道回读必须返回数组').toBe(true)
+  flowExpect(Array.isArray(submitted), '分享渠道比较必须有真实保存请求').toBe(true)
+  const project = (channel, reference) => Object.fromEntries(
+    ['code', 'title', 'link', 'short_link', 'iframe']
+      .filter(key => key !== 'iframe' || Object.hasOwn(reference ?? {}, key))
+      .map(key => [key, channel?.[key]]),
+  )
+  expect(persisted?.map((channel, index) => project(channel, submitted[index])),
+    '分享渠道刷新回读的所有可编辑参数应与保存请求一致')
+    .toEqual(submitted.map(channel => project(channel, channel)))
+}
+
 /** Configure one submit-success behavior rule, retaining the server's exact ID representation. */
 export async function configureFormClassificationTags({
   page, formId, logger = () => {}, assertOptionsAvailable = assertClassificationTagOptionsAvailable,
@@ -181,8 +196,7 @@ export async function createFormShareChannel({ page, formId, channelName, logger
   expect(channel?.short_link, '新建分享渠道应具有短链').toMatch(/^https?:\/\//)
   const detail = await reloadDetail(page, formId, '刷新回读新建分享渠道')
   const persisted = detail?.share_config?.channel
-  expect(persisted?.map(({ code, title, link, short_link }) => ({ code, title, link, short_link })),
-    '分享渠道刷新回读的所有可编辑参数应与保存请求一致').toEqual(savedChannels)
+  assertShareChannelPersistence(persisted, savedChannels)
   const storedChannel = persisted?.find(item => item.code === channel?.code)
   expect(String(storedChannel?.id ?? ''), '新建分享渠道回读应具有服务器分配的 ID').not.toBe('')
   expect(Number(storedChannel?.enabled), '新建分享渠道回读应为启用状态').toBe(1)

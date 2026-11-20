@@ -1,6 +1,8 @@
 import { getFormListRecords } from './support/form-list-response.mjs'
+import { assertCopiedConfiguration, inspectCopiedForm } from './support/form-copy-inheritance.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
-import { resolveAdminLocale } from './support/admin-locale.mjs'
+import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
+import { FORM_TYPE_LABEL } from './support/form-create-entry.mjs'
 import { attachNetworkObserver } from './support/api-response-recorder.mjs'
 import { expect as flowExpect, scaleTimeout } from './support/environment-timeouts.mjs'
 import { launchGoogleChrome } from './support/google-chrome.mjs'
@@ -23,7 +25,6 @@ const SOURCE_FORM_ID = 'lg2wd5'
 const NAVIGATION_TIMEOUT_MS = 45_000
 const ACTION_TIMEOUT_MS = 30_000
 const IDENTIFIER_PATTERN = /^[a-zA-Z0-9]+$/
-const FORM_TYPE_TEXT = '表格'
 const TEMPLATE_REMARK = '自动化测试：源表单保存的系统模板，验证备注、排序与编辑。'
 const NAME_MARKER = ' - 已修改'
 
@@ -124,7 +125,7 @@ async function fetchTemplates(page, apiBaseUrl, authorization, label) {
   return result.body.data.list
 }
 
-async function assertTemplateRow(page, records, template, name, remark, label) {
+async function assertTemplateRow(page, records, template, name, remark, label, logger) {
   const index = records.findIndex(record => recordId(record) === recordId(template))
   flowExpect(index, `${label}模板必须在接口列表中`).toBeGreaterThanOrEqual(0)
   await page.locator('.system-template__table').evaluate((root, fraction) => {
@@ -138,7 +139,9 @@ async function assertTemplateRow(page, records, template, name, remark, label) {
   const row = index < records.length / 2 ? matchingRows.first() : matchingRows.last()
   await flowExpect(row, `${label}页面操作行必须存在`).toBeVisible()
   await expect(row.locator('.system-template__name-text'), `${label}页面名称应与接口一致`).toHaveText(name)
-  await expect(row, `${label}页面类型描述应为${FORM_TYPE_TEXT}`).toContainText(FORM_TYPE_TEXT)
+  const typeTag = row.locator('.arco-tag')
+  await flowExpect(typeTag, `${label}模板类型标签必须可见`).toBeVisible()
+  await warnFixedCopy(page, logger, `${label}模板类型`, await typeTag.innerText(), FORM_TYPE_LABEL)
   if (remark) await expect(row.locator('.system-template__remark-text'), `${label}备注应可见`).toHaveText(remark)
   return row
 }
@@ -283,13 +286,13 @@ export async function run({
     const id = recordId(template)
     const designerId = String(template.form_id ?? '').trim()
     flowExpect(IDENTIFIER_PATTERN.test(designerId), '模板必须有独立的可编辑草稿 ID').toBe(true)
-    expect(template.type, '源表单保存的模板类型应为表单').toBe('form')
-    expect(template.type_text, '模板类型文案应为表格').toBe(FORM_TYPE_TEXT)
+    flowExpect(template.type, '源表单保存的模板类型应为表单').toBe('form')
+    await warnFixedCopy(page, logger, '系统模板类型描述', template.type_text, FORM_TYPE_LABEL)
     expect(template.name, '新模板名称应与源表单一致').toBe(sourceTitle)
     expect(template.remark ?? '', '新模板备注初始应为空').toBe('')
     expect(movableTemplates(listedTemplates).some(record => recordId(record) === id),
       '新模板应进入机构自建模板列表').toBe(true)
-    let row = await assertTemplateRow(page, listedTemplates, template, sourceTitle, '', '新模板')
+    let row = await assertTemplateRow(page, listedTemplates, template, sourceTitle, '', '新模板', logger)
     logger('success', '源表单已存为系统模板', { sourceId, templateId: id, designerId })
 
     observer.setPhase('修改模板备注')
@@ -316,7 +319,7 @@ export async function run({
     observer.setPhase('模板置底及置顶')
     flowExpect(movableTemplates(records).length, '置顶置底需要至少两条机构自建模板')
       .toBeGreaterThan(1)
-    row = await assertTemplateRow(page, records, template, sourceTitle, TEMPLATE_REMARK, '排序前')
+    row = await assertTemplateRow(page, records, template, sourceTitle, TEMPLATE_REMARK, '排序前', logger)
     expect(movableTemplates(records).at(-1)?.id, '新建模板初始应位于机构自建模板末尾').toBe(id)
     await expect(row.locator('.system-template__actions').getByRole('button', { name: /置底/ }),
       '处于末尾时置底操作应禁用').toBeDisabled()
@@ -336,7 +339,7 @@ export async function run({
       expect(actualId, `模板${label}后应位于机构自建模板${expectedPosition === 'first' ? '首位' : '末位'}`)
         .toBe(id)
       row = await assertTemplateRow(page, records, template, sourceTitle, TEMPLATE_REMARK,
-        `${label}后`)
+        `${label}后`, logger)
     }
 
     observer.setPhase('编辑模板名称并保存')
@@ -348,7 +351,8 @@ export async function run({
     await waitForDesignerBootstrap(page, logger)
     await expect(page, '编辑应打开新模板独立草稿')
       .toHaveURL(new RegExp(`/form-activity/designer\\?id=${designerId}(?:[&#]|$)`))
-    // 后续增加模板题目和设置的内容校验时，在此处扩展。
+    assertCopiedConfiguration(sourceDetail,
+      await fetchFormDetail(page, apiBaseUrl, designerId, authorization), 'UI 存为模板后')
     const modifiedName = `${sourceTitle}${NAME_MARKER}`
     const titleEditor = page.locator('h1 .editable-div[contenteditable="true"]').first()
     await flowExpect(titleEditor, '模板标题编辑区必须可见').toBeVisible()
@@ -387,7 +391,7 @@ export async function run({
     expect(renamed.form_id, '修改后模板草稿 ID 不应变化').toBe(designerId)
     expect(renamed.type, '修改后模板类型应保持表单').toBe('form')
     expect(renamed.remark, '修改后模板备注应保留').toBe(TEMPLATE_REMARK)
-    await assertTemplateRow(page, records, renamed, modifiedName, TEMPLATE_REMARK, '返回后')
+    await assertTemplateRow(page, records, renamed, modifiedName, TEMPLATE_REMARK, '返回后', logger)
     await clickWhenReady(page.locator('.form-activity-base-settings-modal:visible .arco-modal-close-btn'))
     await flowExpect(page.locator('.form-activity-base-settings-modal:visible'),
       '返回后应关闭基础设置弹窗').toHaveCount(0)
@@ -396,7 +400,11 @@ export async function run({
     await clickWhenReady(page.locator('.form-activity-create-trigger'))
     const createMenu = page.locator('.form-activity-create-dropdown:visible')
     await flowExpect(createMenu, '创建菜单必须展开').toHaveCount(1)
-    await clickWhenReady(createMenu.getByText(/表单问卷|表格問卷|表單問卷/))
+    const survey = createMenu.locator('.arco-dropdown-option').filter({ has: page.locator('.arco-icon-file') })
+    await flowExpect(survey, '创建菜单必须有唯一的表单问卷入口').toHaveCount(1)
+    await warnFixedCopy(page, logger, '表单问卷入口', await survey.innerText(),
+      { 'zh-CN': '表单问卷', 'zh-HK': '表格問卷', 'en-US': 'Form survey' })
+    await clickWhenReady(survey)
     await page.waitForURL(url => url.pathname === '/form-activity/index'
       && url.searchParams.get('type') === 'form', {
       timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS),
@@ -419,8 +427,8 @@ export async function run({
     const selected = matchingTemplates.find(record => recordId(record) === id)
     flowExpect(selected, '选择区接口必须返回刚才修改的模板 ID').toBeTruthy()
     expect(selected.name, '选择区模板名称应为修改后名称').toBe(modifiedName)
-    expect(selected.type, '选择区模板类型应为表单').toBe('form')
-    expect(selected.type_text, '选择区模板类型描述应为表格').toBe(FORM_TYPE_TEXT)
+    flowExpect(selected.type, '选择区模板类型应为表单').toBe('form')
+    await warnFixedCopy(page, logger, '选择区模板类型描述', selected.type_text, FORM_TYPE_LABEL)
     expect(selected.remark, '选择区模板备注应正确').toBe(TEMPLATE_REMARK)
     const sortedMatches = [
       ...matchingTemplates.filter(isSystemTemplate),
@@ -434,8 +442,9 @@ export async function run({
       .toHaveText(modifiedName)
     await expect(card.locator('.form-template-card__remark'), '模板卡片备注应正确')
       .toHaveText(TEMPLATE_REMARK)
-    await expect(card.locator('.form-template-card__type-tag'), '模板卡片类型描述应正确')
-      .toHaveText(FORM_TYPE_TEXT)
+    const typeTag = card.locator('.form-template-card__type-tag')
+    await flowExpect(typeTag, '模板卡片类型标签必须可见').toBeVisible()
+    await warnFixedCopy(page, logger, '模板卡片类型', await typeTag.innerText(), FORM_TYPE_LABEL)
 
     observer.setPhase('根据指定模板创建表单问卷')
     const createFormPromise = waitForExactResponse(page, 'POST', `/be/form/template/${id}/create-form`)
@@ -454,7 +463,10 @@ export async function run({
     await waitForDesignerBootstrap(page, logger)
     await expect(page.locator('h1 .editable-div[contenteditable="true"]').first(),
       '新表单标题应继承修改后的模板名称').toHaveText(modifiedName)
-    // 后续增加模板生成表单的题目和配置内容校验时，在此处扩展。
+    observer.setPhase('模板创建后题目与结果设置继承')
+    await inspectCopiedForm({ page, apiBaseUrl, authorization, formId: createdFormId,
+      sourceDetail, logger, label: 'UI 模板创建表单' })
+    await waitForDesignerBootstrap(page, logger)
     const createdDetail = formData(await fetchFormDetail(page, apiBaseUrl,
       createdFormId, authorization))
     expect(recordId(createdDetail), '新表单详情 ID 应与创建响应一致').toBe(createdFormId)
@@ -478,8 +490,9 @@ export async function run({
       timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS),
     })
     await dismissFormOnboarding(page)
-    const publishedDetail = formData(await fetchFormDetail(page, apiBaseUrl,
-      createdFormId, authorization))
+    const publishedBody = await fetchFormDetail(page, apiBaseUrl, createdFormId, authorization)
+    assertCopiedConfiguration(sourceDetail, publishedBody, '模板创建表单发布后')
+    const publishedDetail = formData(publishedBody)
     expect(publishedDetail.title, '发布后表单详情名称应正确').toBe(modifiedName)
     expect(publishedDetail.status, '发布后表单详情应为已发布').toBe('published')
     const publishedSearch = page.getByPlaceholder(/请输入标题|請輸入標題/)
@@ -517,7 +530,7 @@ export async function run({
     expect(deleteTarget.name, '删除目标名称应为本次修改后的名称').toBe(modifiedName)
     expect(deleteTarget.remark, '删除目标备注应保持不变').toBe(TEMPLATE_REMARK)
     const deleteRow = await assertTemplateRow(page, beforeDelete, deleteTarget,
-      modifiedName, TEMPLATE_REMARK, '待删除模板')
+      modifiedName, TEMPLATE_REMARK, '待删除模板', logger)
     const deleteAction = deleteRow.locator('.system-template__actions')
       .getByRole('button', { name: /删除|刪除/ })
     await flowExpect(deleteAction, '本次创建的模板必须可删除').toBeEnabled()

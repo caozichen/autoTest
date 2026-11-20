@@ -2,8 +2,9 @@
 import { createApp, defineComponent, h, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, type Pinia } from 'pinia'
+import { ElMessage } from 'element-plus'
 
-const mocks = vi.hoisted(() => ({ getStatus: vi.fn(), getResources: vi.fn(), start: vi.fn() }))
+const mocks = vi.hoisted(() => ({ getStatus: vi.fn(), getResources: vi.fn(), start: vi.fn(), restart: vi.fn() }))
 vi.mock('@/services/container', () => ({ services: { runnerControl: mocks } }))
 vi.mock('element-plus', () => ({ ElMessage: { success: vi.fn(), error: vi.fn() } }))
 import SystemSettingsView from './SystemSettingsView.vue'
@@ -38,6 +39,35 @@ beforeEach(() => {
 afterEach(() => { app?.unmount(); app = null; document.body.replaceChildren(); vi.useRealTimers() })
 
 describe('Runner resource management', () => {
+  it('offers restart beside the online control, coalesces clicks, then refreshes health and resources', async () => {
+    const root = await mount()
+    const restart = button(root, '重新运行')
+    expect(restart.previousElementSibling).toBe(button(root, 'Runner 已运行'))
+    let finish!: () => void
+    mocks.restart.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    restart.click()
+    restart.click()
+    await flush()
+    expect(button(root, '正在重启').disabled).toBe(true)
+    expect(mocks.restart).toHaveBeenCalledTimes(1)
+    finish()
+    await flush()
+    expect(mocks.getStatus).toHaveBeenCalledTimes(2)
+    expect(mocks.getResources).toHaveBeenCalledTimes(2)
+    expect(button(root, '重新运行').disabled).toBe(false)
+    expect(ElMessage.success).toHaveBeenCalledWith('Runner 已重新启动')
+  })
+
+  it('shows the supervisor error and checks the current runner state after a failed restart', async () => {
+    const root = await mount()
+    mocks.restart.mockRejectedValueOnce(new Error('Runner 重启失败'))
+    mocks.getStatus.mockResolvedValueOnce({ status: 'offline', checkedAt: new Date().toISOString() })
+    button(root, '重新运行').click()
+    await flush()
+    expect(ElMessage.error).toHaveBeenCalledWith('Runner 重启失败')
+    expect(button(root, '重新运行')).toBeUndefined()
+    expect(button(root, '启动 Runner').disabled).toBe(false)
+  })
   it('loads once, has no polling, and samples health/resources again only on manual refresh', async () => {
     const root = await mount()
     expect(root.textContent).toContain('1 MiB')

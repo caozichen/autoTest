@@ -110,7 +110,7 @@ function mockApplicationHtml() {
 
     function render() {
       if (location.pathname === '/form-activity/index') {
-        app.innerHTML = '<button id="blank" type="button">从空白表单开始</button>'
+        app.innerHTML = '<button id="blank" class="option-card" role="button"><i class="arco-icon-file"></i><span class="option-card-title">从空白表单开始</span></button>'
         document.querySelector('#blank').onclick = async () => {
           const result = await api('/be/form', { method: 'POST', body: '{}' })
           location.href = '/form-activity/designer?id=' + result.data.id

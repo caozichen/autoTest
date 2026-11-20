@@ -1,3 +1,4 @@
+import { createBlankForm } from './support/form-create-entry.mjs'
 import { getFormListRecords } from './support/form-list-response.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
@@ -6,7 +7,8 @@ import { attachNetworkObserver } from './support/api-response-recorder.mjs'
 import { expect as flowExpect, scaleTimeout } from './support/environment-timeouts.mjs'
 import { createFormLinkContract, firstFormCode, isSystemItem } from './support/form-link-contract.mjs'
 import { createFormSettingsContent } from './support/form-settings-content.mjs'
-import { assertSubmissionPeriod, configureSubmissionPeriod, resolveSubmissionPeriod } from './support/form-submission-period.mjs'
+import { configurePromotion } from './support/form-post-collection-settings.mjs'
+import { assertPeriodRejection, assertSubmissionPeriod, configureSubmissionPeriod, createPeriodRegression, resolveSubmissionPeriod } from './support/form-submission-period.mjs'
 import {
   assertPublishedNotification,
   configureAutomationNotification,
@@ -33,6 +35,7 @@ import {
 } from './form-all-fields-publish-mainland.ui.spec.mjs'
 import {
   assertVisibleSubmissionResult,
+  assertSubmissionResultRead, assertSuccessfulStatus, promotionRedirect, waitForSubmissionResultRead,
   indexSubmissionEntries,
   selectOption,
   waitForPublicMutation,
@@ -135,7 +138,7 @@ export function emailTestContent(title, formId, siteBaseUrl) {
 
 async function submitOneEmail({ browser, siteBaseUrl, formId, title, revisionNo, fieldKeys,
   email, index, ignoreHTTPSErrors, artifactWriter, logger, signal,
-  recordApiResponse, recordResourceResponse }) {
+  recordApiResponse, recordResourceResponse, closePeriodBeforeSubmit, tips, expectedRedirect }) {
   const publicOrigin = publicOriginForSite(siteBaseUrl)
   const formUrl = pageUrl(publicOrigin, `/form/?id=${encodeURIComponent(formId)}`)
   const context = await browser.newContext({
@@ -208,10 +211,33 @@ async function submitOneEmail({ browser, siteBaseUrl, formId, title, revisionNo,
     await emailInput.fill(email)
     await expect(emailInput, `第 ${index} 次邮箱应回显`).toHaveValue(email)
 
+    if (closePeriodBeforeSubmit) {
+      observer.setPhase('已打开表单在截止后提交')
+      await closePeriodBeforeSubmit()
+      const rejected = await waitForPublicMutation(page, publicOrigin, `/f/form/${formId}/submission`,
+        () => clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button')),
+        '已截止表单提交', { expectBusinessSuccess: false })
+      await assertPeriodRejection(page, rejected.body, { key: 'already_closed_message', tips, submitting: true })
+      flowExpect(submissionRequestCount, '截止校验应拦截一次真实提交').toBe(1)
+      flowExpect(authorizationLeaks, '截止校验期间公开请求不得带后台凭证').toEqual([])
+      return
+    }
     observer.setPhase(`邮箱 ${index}：提交及结果`)
     stopPreservingSubmission = await preserveMutationResponseBeforeNavigation(page, {
       origin: publicOrigin, path: `/f/form/${formId}/submission`,
     })
+    const redirect = promotionRedirect(form)
+    if (expectedRedirect !== undefined) flowExpect(redirect, '公开配置应回显本轮指定的跳转模式与目标').toEqual(expectedRedirect)
+    let targetRequestedAt = 0
+    let resultPageRequestedAt = 0
+    if (redirect) page.on('request', request => {
+      if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return
+      if (request.url() === redirect.url) targetRequestedAt = performance.now()
+      if (/\/form\/submission-result\/?$/.test(new URL(request.url()).pathname)) resultPageRequestedAt = performance.now()
+    })
+    const submitStartedAt = performance.now()
+    const resultRead = redirect?.seconds === 0 ? null : waitForSubmissionResultRead(page, publicOrigin, formId)
+    resultRead?.catch(() => undefined)
     const submission = await waitForPublicMutation(page, publicOrigin,
       `/f/form/${formId}/submission`,
       () => clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button')),
@@ -221,15 +247,30 @@ async function submitOneEmail({ browser, siteBaseUrl, formId, title, revisionNo,
     const body = requestBody(submission.response.request(), `第 ${index} 次提交`)
     assertContactSubmissionPayload(body, fieldKeys, { formId, revisionNo, name, mobile, email },
       `第 ${index} 次`, submission.response.request().url())
-    await expect(page, `第 ${index} 次提交后应进入结果页`)
-      .toHaveURL(/\/form\/submission-result\/?(?:[?#]|$)/, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-    const resultId = await assertVisibleSubmissionResult(page, formId, { formPayload: config })
-    const responseId = String(submission.body?.data?.submission_id ?? submission.body?.data?.id ?? '')
-    if (responseId) expect(resultId, `第 ${index} 次结果页 ID 应与接口一致`).toBe(responseId)
+    const postData = submission.body.data
+    const responseId = String(postData?.submission_id ?? '')
+    assertSuccessfulStatus(postData)
+    flowExpect(responseId, `第 ${index} 次成功提交必须返回提报 ID`).toMatch(/\S+/)
+    if (resultRead) {
+      await assertSubmissionResultRead(await resultRead, { formId, submissionId: responseId,
+        credential: postData.result_token, postData, expectedScore: null })
+      const resultId = await assertVisibleSubmissionResult(page, formId, { formPayload: config, statusData: postData })
+      expect(resultId, `第 ${index} 次结果页 ID 应与接口一致`).toBe(responseId)
+    }
+    if (redirect) {
+      await flowExpect(page, `第 ${index} 次推广应在同页到达已配置地址`).toHaveURL(redirect.url,
+        { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
+      flowExpect(targetRequestedAt, '必须观察到本页真实的推广导航').toBeGreaterThan(submitStartedAt)
+      if (redirect.seconds > 0) {
+        flowExpect(targetRequestedAt - submitStartedAt, '延时跳转不得提前到提交后的配置时限以前').toBeGreaterThanOrEqual(redirect.seconds * 1000)
+      } else {
+        flowExpect(resultPageRequestedAt, '立即模式应直接打开推广地址').toBe(0)
+      }
+    }
     expect(submissionRequestCount, `第 ${index} 次应且只应提交一次`).toBe(1)
     expect(authorizationLeaks, `第 ${index} 次公开请求不应携带后台 Token`).toEqual([])
-    logger('success', `第 ${index} 次邮件测试表单提交完成`, { email, submissionId: resultId || responseId })
-    return { email, name, mobile, submissionId: resultId || responseId || '' }
+    logger('success', `第 ${index} 次邮件测试表单提交完成`, { email, submissionId: responseId })
+    return { email, name, mobile, submissionId: responseId }
   } catch (error) {
     if (!signal?.aborted && artifactWriter?.captureScreenshot) {
       try {
@@ -248,6 +289,29 @@ async function submitOneEmail({ browser, siteBaseUrl, formId, title, revisionNo,
     await observer.stop({ signal })
     await stopPreservingSubmission?.()
     await context.close()
+  }
+}
+
+async function checkBlockedPublicLoad({ browser, siteBaseUrl, formId, ignoreHTTPSErrors, tips, key,
+  recordApiResponse, recordResourceResponse, signal }) {
+  const origin = publicOriginForSite(siteBaseUrl)
+  const context = await browser.newContext({ ignoreHTTPSErrors, locale: 'zh-CN' })
+  const observer = attachNetworkObserver(context, { initialPhase: tips[key].title,
+    onApiResponse: recordApiResponse, onResourceResponse: recordResourceResponse })
+  try {
+    await observer.ready
+    const page = await context.newPage()
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === 'GET'
+        && new URL(response.url()).origin === origin
+        && new URL(response.url()).pathname.endsWith(`/f/form/${formId}`), { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) }),
+      page.goto(pageUrl(origin, `/form/?id=${encodeURIComponent(formId)}`), { waitUntil: 'domcontentloaded' }),
+    ])
+    flowExpect(response.ok(), '公开配置时间限制应返回有效 HTTP 响应').toBe(true)
+    await assertPeriodRejection(page, await response.json(), { key, tips })
+    await flowExpect(page.locator('.fb-runtime-submit-button-wrap button'), '时间限制页不应提供填报按钮').toHaveCount(0)
+  } finally {
+    try { await observer.stop({ signal }) } finally { await context.close() }
   }
 }
 
@@ -307,12 +371,7 @@ export async function run(options, { mainland = false } = {}) {
     const createPath = mainland ? '/form-activity/index?type=form' : '/form-activity/index'
     await page.goto(pageUrl(siteBaseUrl, createPath), { waitUntil: 'domcontentloaded' })
     await expect(page, '后台 Token 生效后不应跳转登录页').not.toHaveURL(/\/login(?:[/?#]|$)/)
-    const createPromise = waitForResponse(page, 'POST', '/be/form')
-    await clickWhenReady(page.getByText(/从空白表单开始|從空白表[單格]開始/, { exact: true }))
-    const create = await inspectBusinessResponse(await createPromise, '创建空白表单')
-    await page.waitForURL(/\/form-activity\/designer\?[^#]*id=/, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-    const formId = new URL(page.url()).searchParams.get('id') || String(create.body?.data?.id ?? '')
-    flowExpect(formId, '创建后必须取得表单 ID').toMatch(/\S+/)
+    const formId = await createBlankForm(page, logger)
 
     observer.setPhase('设计联系人题')
     await waitForDesignerBootstrap(page, logger)
@@ -351,7 +410,7 @@ export async function run(options, { mainland = false } = {}) {
     flowExpect(configured.succeeded, '保存表单配置必须成功，才能继续邮件测试').toBe(true)
     const savedItems = requestBody(itemsResponse.request(), '保存联系人题')
     const savedConfig = requestBody(configResponse.request(), '保存表单配置')
-    const revisionNo = Number(savedItems.revision_no)
+    let revisionNo = Number(savedItems.revision_no)
     expect(revisionNo, '保存版本应至少为 1').toBeGreaterThanOrEqual(1)
     expect(Number(savedConfig.revision_no), '题目和配置保存应使用同一版本').toBe(revisionNo)
     expect(savedItems.title, '保存标题应与设计器一致').toBe(title)
@@ -363,9 +422,13 @@ export async function run(options, { mainland = false } = {}) {
     if (mainland) await configureMainlandContactSettings(page, logger)
     else await ensureIgnoreStrategyInSettings(page, logger)
     observer.setPhase('设置填报开始和结束时间')
-    await configureSubmissionPeriod({ page, formId, period: submissionPeriod, logger, inspectBusinessResponse,
-      readForm: async () => (await fetchFormDetail(page, apiBaseUrl, formId, authorization))?.data?.form,
+    const periodRegression = createPeriodRegression(formId)
+    submissionPeriod.tips = periodRegression.tips
+    const configurePeriod = period => configureSubmissionPeriod({ page, formId, period, logger, inspectBusinessResponse,
+      readForm: async () => (await fetchFormDetail(page, apiBaseUrl, formId, authorization, '', { draft: true }))?.data?.form,
     })
+    await configurePeriod(submissionPeriod)
+    const settingsUrl = page.url()
     observer.setPhase('消息及触达邮件配置')
     await openFormSettingsStep(page, 'message', {
       ready: page.getByRole('switch', { name: /^(启用消息通知|啟用訊息通知|Enable message notifications)$/i }),
@@ -395,6 +458,62 @@ export async function run(options, { mainland = false } = {}) {
     expect(Number(published.body?.data?.revision_no), '发布响应版本应匹配').toBe(revisionNo)
     await page.waitForURL(/\/form-activity\/list(?:[/?#]|$)/, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
 
+    const publishSettings = async (label, configure) => {
+      observer.setPhase(label)
+      await page.goto(settingsUrl, { waitUntil: 'domcontentloaded' })
+      await configure()
+      const [response] = await Promise.all([
+        waitForResponse(page, 'POST', `/be/form/${formId}/publish`),
+        clickWhenReady(publishButton),
+      ])
+      const publishedPeriod = await inspectBusinessResponse(response, label)
+      flowExpect(publishedPeriod.succeeded, `${label}必须发布成功`).toBe(true)
+      flowExpect(String(publishedPeriod.body?.data?.form_id), `${label}必须发布当前表单`).toBe(formId)
+      const updatedRevision = Number(publishedPeriod.body?.data?.revision_no)
+      flowExpect(updatedRevision, `${label}必须产生新发布版本`).toBeGreaterThan(revisionNo)
+      revisionNo = updatedRevision
+      await page.waitForURL(/\/form-activity\/list(?:[/?#]|$)/, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
+    }
+    const publishPeriod = (period, label) => publishSettings(label,
+      () => configurePeriod({ ...period, tips: periodRegression.tips }))
+    const commonPublic = { browser, siteBaseUrl, formId, title, ignoreHTTPSErrors, tips: periodRegression.tips,
+      artifactWriter, logger, signal, recordApiResponse, recordResourceResponse }
+    let changedPeriod = false
+    try {
+      const { fieldKeys } = createFormLinkContract({ formId, title, revisionNo, items: savedItems.items })
+      await submitOneEmail({ ...commonPublic, revisionNo, fieldKeys, email: 'period-probe@example.invalid', index: 0,
+        closePeriodBeforeSubmit: async () => {
+          changedPeriod = true
+          await publishPeriod(periodRegression.closed, '发布已截止时间段')
+        },
+      })
+      await checkBlockedPublicLoad({ ...commonPublic, key: 'already_closed_message' })
+      await publishPeriod(periodRegression.upcoming, '发布尚未开始时间段')
+      await checkBlockedPublicLoad({ ...commonPublic, key: 'not_open_message' })
+    } finally {
+      if (changedPeriod && !signal?.aborted) await publishPeriod(submissionPeriod, '恢复五邮箱填报时间段')
+    }
+
+    const submissions = []
+    const { fieldKeys } = createFormLinkContract({ formId, title, revisionNo, items: savedItems.items })
+    const promotionUrl = new URL('/form/', publicOriginForSite(siteBaseUrl))
+    promotionUrl.searchParams.set('id', formId)
+    promotionUrl.searchParams.set('from', 'autotest-promotion')
+    const promotionContent = { buttonText: '返回本次测试表单', link: promotionUrl.href }
+    for (const mode of ['timed', 'immediate', 'manual']) {
+      await publishSettings(`发布推广设置 ${mode}`, async () => {
+        await openFormSettingsStep(page, 'message', { formId, logger,
+          ready: page.getByRole('switch', { name: /启用推广|啟用推廣/ }) })
+        await configurePromotion({ page, formId, content: promotionContent, redirect: mode, inspectBusinessResponse,
+          readForm: async () => (await fetchFormDetail(page, apiBaseUrl, formId, authorization, '', { draft: true })).data.form })
+      })
+      if (mode !== 'manual') {
+        const index = submissions.length
+        submissions.push(await submitOneEmail({ ...commonPublic, revisionNo, fieldKeys,
+          email: TEST_EMAILS[index], index: index + 1,
+          expectedRedirect: { url: promotionUrl.href, seconds: mode === 'timed' ? 5 : 0 } }))
+      }
+    }
     observer.setPhase('已发布列表验证')
     await dismissFormOnboarding(page)
     const auditTabs = page.locator('.form-activity-audit-tabs')
@@ -451,13 +570,13 @@ export async function run(options, { mainland = false } = {}) {
     expect(businessRequestCount, '后台应发出携带 Token 的业务请求').toBeGreaterThan(0)
     expect(tokenViolations, '后台业务请求都应携带环境 Token').toEqual([])
 
-    const submissions = []
-    for (const [emailIndex, email] of TEST_EMAILS.entries()) {
+    for (let emailIndex = submissions.length; emailIndex < TEST_EMAILS.length; emailIndex++) {
+      const email = TEST_EMAILS[emailIndex]
       throwIfRunAborted(signal)
       const result = await submitOneEmail({
         browser, siteBaseUrl, formId, title, revisionNo, fieldKeys: formContract.fieldKeys,
         email, index: emailIndex + 1, ignoreHTTPSErrors, artifactWriter, logger, signal,
-        recordApiResponse, recordResourceResponse,
+        recordApiResponse, recordResourceResponse, expectedRedirect: null,
       })
       submissions.push(result)
     }

@@ -6,8 +6,10 @@ import { configureFormClassificationTags, createFormShareChannel } from './form-
 import { configureManagerNotification, configureAutomationNotification, assertPublishedNotification, assertNotificationPersistence } from './form-settings-notifications.mjs'
 import { withAgreementLocaleCompatibility } from './form-agreement-locale.mjs'
 import { openFormSettingsMenu, openFormSettingsStep, reloadSavedFormPage } from './form-navigation.mjs'
+import { configureEnhancedMessageSettings, assertEnhancedSettingsPersistence } from './form-enhanced-settings.mjs'
+import { warnFixedCopy } from './admin-locale.mjs'
 
-const CONFIRM = /^(确认|確定|確認|确定)$/
+const CONFIRM = /^(确认|確定|確認|确定|Confirm)$/i
 
 async function setSwitch(control, enabled, label) {
   await flowExpect(control, `${label}开关应唯一存在`).toHaveCount(1)
@@ -75,9 +77,12 @@ export function assertAgreementPersistence(actual, submitted, label = '用户协
 }
 
 export function assertStoredSettings(form, settings, { published = false, notificationTemplates } = {}) {
+  if (settings.enhancements) assertEnhancedSettingsPersistence(form, settings.enhancements,
+    published ? '发布后增强设置回读' : '草稿增强设置回读')
   if (settings.channel) {
     const stored = form?.share_config?.channel?.find(item => String(item.id) === String(settings.channel.id))
-    for (const key of ['code', 'title', 'link', 'short_link', 'enabled']) {
+    for (const key of ['code', 'title', 'link', 'short_link', 'enabled',
+      ...(Object.hasOwn(settings.channel, 'iframe') ? ['iframe'] : [])]) {
       flowExpect(stored?.[key], `分享渠道 ${key} 在保存和发布后必须保持一致`).toEqual(settings.channel[key])
     }
   }
@@ -185,12 +190,18 @@ export async function configureAgreement({ page, formId, content, inspectBusines
   return { enabled: true, name: content.name, body, readBeforeFill: false, configKey, savedParameters, storedParameters, compatibility }
 }
 
-export async function configureFeedback({ page, formId, content, imagePath, uploadImage, inspectBusinessResponse, readForm }) {
-  const toggle = page.getByRole('switch', { name: /启用自定义反馈|啟用自訂反饋/ })
-  const section = page.locator('section').filter({ has: toggle }).last()
+export async function configureFeedback({ page, formId, content, imagePath, uploadImage, inspectBusinessResponse, readForm, logger }) {
+  const header = page.locator('section > header').filter({ has: page.locator('svg.lucide-circle-check') })
+  const structuralSwitch = header.getByRole('switch')
+  const toggle = await structuralSwitch.count() ? structuralSwitch
+    : page.getByRole('switch', { name: /^(启用自定义反馈|啟用自訂[反回]饋|Enable custom feedback)$/i })
+  await flowExpect(toggle, '自定义反馈开关应唯一可见').toBeVisible()
+  const section = toggle.locator('xpath=ancestor::section[1]')
+  await warnFixedCopy(page, logger, '自定义反馈开关', await toggle.getAttribute('aria-label'),
+    { 'zh-CN': '启用自定义反馈', 'zh-HK': '啟用自訂回饋', 'en-US': 'Enable custom feedback' })
   await setSwitch(toggle, true, '自定义反馈')
   const editorRoot = page.locator('.message-custom-feedback__editor')
-  if (!await editorRoot.isVisible()) await clickWhenReady(section.getByRole('button', { name: /编辑|編輯/ }))
+  if (!await editorRoot.isVisible()) await clickWhenReady(section.getByRole('button', { name: /编辑|編輯|Edit/i }))
   const editor = editorRoot.locator('.ProseMirror[contenteditable="true"]')
   await pasteSettingsRichText(editor, content.body, '自定义反馈')
   // Cover the enabled basic text styles, both list types, alignment, and links.
@@ -241,7 +252,7 @@ export async function configureFeedback({ page, formId, content, imagePath, uplo
   return { enabled: true, body: savedParameters.body, savedParameters }
 }
 
-export async function configurePromotion({ page, formId, content, inspectBusinessResponse, readForm }) {
+export async function configurePromotion({ page, formId, content, inspectBusinessResponse, readForm, redirect = 'manual' }) {
   const toggle = page.getByRole('switch', { name: /启用推广|啟用推廣/ })
   const section = page.locator('section').filter({ has: toggle }).last()
   await setSwitch(toggle, true, '底部推广')
@@ -250,12 +261,26 @@ export async function configurePromotion({ page, formId, content, inspectBusines
   await buttonInput.fill(content.buttonText)
   await clickWhenReady(section.getByRole('radio', { name: /跳转链接|跳轉連結/ }))
   await section.getByRole('textbox', { name: /链接|連結/, exact: true }).fill(content.link)
+  const timed = section.getByRole('checkbox', { name: /^(自动跳转|自動跳轉|Automatic redirect)$/i })
+  const immediate = section.getByRole('checkbox', { name: /^(立即跳转|立即跳轉|Immediate redirect)$/i })
+  if (!await timed.isChecked()) await clickWhenReady(timed)
+  await flowExpect(immediate, '启用延时跳转应关闭立即跳转').not.toBeChecked()
+  await section.getByRole('spinbutton').fill('5')
+  if (redirect !== 'timed') {
+    await clickWhenReady(immediate)
+    await flowExpect(timed, '启用立即跳转应自动关闭延时跳转').not.toBeChecked()
+    await flowExpect(immediate, '立即跳转开关应开启').toBeChecked()
+    if (redirect === 'manual') await clickWhenReady(immediate)
+  }
   const payload = await confirmConfig({ page, formId, container: section, label: '保存底部推广', inspectBusinessResponse })
   const savedParameters = payload.notification_config?.promotion_link
   expect(savedParameters?.enabled, '底部推广应开启').toBe(1)
   expect(savedParameters?.button_text, '底部推广按钮名称应保存').toBe(content.buttonText)
   expect(savedParameters?.selected, '底部推广应选择跳转链接').toBe('href')
-  expect(savedParameters?.actions, '底部推广链接应为百度官网').toEqual([{ type: 'href', link: content.link }])
+  flowExpect(savedParameters?.immediate_redirect, '保存的立即跳转开关应匹配选择').toBe(redirect === 'immediate' ? 1 : 2)
+  flowExpect(savedParameters?.auto_redirect, '保存的倒计时和秒数应匹配选择').toEqual(
+    redirect === 'timed' ? { enabled: 1, seconds: 5 } : { enabled: 2, seconds: null })
+  expect(savedParameters?.actions, '推广地址应与本次配置一致').toEqual([{ type: 'href', link: content.link }])
   const detail = await readForm()
   expect(detail.notification_config?.promotion_link, '底部推广独立回读应匹配').toEqual(savedParameters)
   return { enabled: true, ...content, savedParameters }
@@ -264,6 +289,7 @@ export async function configurePromotion({ page, formId, content, inspectBusines
 export async function configurePostCollectionSettings({
   page, formId, title, siteBaseUrl, logger, artifactWriter, imagePath,
   uploadImage, inspectBusinessResponse, readForm, setPhase,
+  enhancementItems, enhancementChoices,
 }, { assertClassificationTagOptionsAvailable } = {}) {
   const content = createFormSettingsContent({ title, formId, siteBaseUrl })
   const args = { page, formId, logger, inspectBusinessResponse, readForm }
@@ -289,10 +315,13 @@ export async function configurePostCollectionSettings({
   const automationNotification = await configureAutomationNotification({ page, formId, content: content.automationNotification, logger, readForm })
   const feedback = await configureFeedback({ ...args, content: content.feedback, imagePath, uploadImage })
   const promotion = await configurePromotion({ ...args, content: content.promotion })
+  setPhase('结果展示、查询及查看二维码')
+  const enhancements = await configureEnhancedMessageSettings({ ...args, items: enhancementItems,
+    choices: enhancementChoices })
   setPhase('创建分享渠道')
   const channel = await createFormShareChannel({ page, formId, channelName: content.channelName, logger })
   const settings = { schemaVersion: 1, runMarker: content.runMarker, environment: content.environment,
-    channel, submissionQuota, agreement, classificationTags, managerNotification, automationNotification, feedback, promotion }
+    channel, submissionQuota, agreement, classificationTags, managerNotification, automationNotification, feedback, promotion, enhancements }
   assertStoredSettings(await readForm(), settings)
   if (artifactWriter) await artifactWriter.writeFile('form-settings.json', JSON.stringify(settings, null, 2), {
     encoding: 'utf8', type: 'attachment', mimeType: 'application/json',

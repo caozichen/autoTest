@@ -110,6 +110,45 @@ describe('environment authentication dialogs', () => {
     expect(document.querySelector('.environment-session-dialog')).toBeNull()
   })
 
+  it('tests the edited token in the session dialog before saving it', async () => {
+    const env = (await services.environments.list())[0]!
+    env.auth.strategy = 'reuse-session'
+    env.auth.sessionCheck = { ...defaultSessionCheck(), path: '/user/info' }
+    await services.environments.update(env.id, env)
+    await services.environmentSessions.save(env, { token: 'saved-token', accountLabel: '' })
+    const login = vi.mocked(services.environmentLogin.login)
+    login.mockClear().mockResolvedValueOnce({ businessSuccess: true, ok: true, status: 200, statusText: 'OK',
+      targetUrl: 'https://example.test/user/info', durationMs: 2, receivedAt: '', requestBody: {},
+      responseBody: { code: 0 }, rawResponse: '{"code":0}', responseHeaders: {} })
+    const root = document.createElement('div')
+    document.body.append(root)
+    app = createApp(EnvironmentManagementView)
+    app.use(ElementPlus).mount(root)
+    await settle()
+    document.querySelector<HTMLButtonElement>('button[aria-label="编辑环境"]')!.click()
+    await settle()
+    const authTab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((tab) => tab.textContent?.includes('登录与 Token'))!
+    authTab.click()
+    await settle()
+    const manage = [...document.querySelectorAll('button')].find((button) => button.textContent?.includes('配置／更新 Token'))!
+    manage.click()
+    await settle()
+    const dialog = document.querySelector('.environment-session-dialog')!
+    const input = dialog.querySelector<HTMLInputElement>('[aria-label="已有登录态 Token"]')!
+    expect(input.value).toBe('Bearer saved-token')
+    input.value = 'Bearer draft-token'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    const testLogin = [...dialog.querySelectorAll('button')].find((button) => button.textContent?.includes('测试登录'))!
+    testLogin.click()
+    await settle()
+    expect(login).toHaveBeenCalledOnce()
+    expect(login).toHaveBeenCalledWith(expect.objectContaining({ id: env.id }), expect.objectContaining({ token: 'draft-token' }))
+    expect(document.querySelector('.environment-login-result-dialog')?.textContent).toContain('当前登录态有效')
+    expect((await services.environmentSessions.get(env))?.token).toBe('saved-token')
+    expect(input.value).toBe('Bearer draft-token')
+  })
+
   it('imports, restores the saved token as editable plain text, and clears a session', async () => {
     const env = (await new LocalEnvironmentService(localStorage).list())[0]!
     const visible = ref(true)

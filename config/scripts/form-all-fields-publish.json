@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "revision": 1,
+  "revision": 2,
   "id": "form-all-fields-publish",
   "name": "创建完整表单",
-  "description": "Chrome 无头模式创建三页全题型表单，配置必填、用户协议、分类标签、管理者和用户邮件通知、富文本反馈、推广链接及分享渠道；先发布表单，再检查预览并输出联动参数，供后续多语言翻译和发布使用。",
+  "description": "Chrome 无头模式创建三页全题型表单，配置必填、用户协议、分类标签、管理者和用户邮件通知、富文本反馈、推广链接及分享渠道；先发布表单，再检查预览并输出联动参数，供后续多语言翻译和发布使用。 通过原设计器和设置 UI 配置选项名额/补充、结果展示、姓名邮箱查询和三天查看二维码，并回读发布契约。",
   "directory": "scripts",
   "entryFile": "form-all-fields-publish.ui.spec.mjs",
   "timeoutMs": 600000,
@@ -39,5 +39,5 @@
     "P0"
   ],
   "createdAt": "2026-08-31T08:00:00.000Z",
-  "updatedAt": "2026-09-09T02:55:59.366Z"
+  "updatedAt": "2026-11-17T06:43:00.000Z"
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import test from 'node:test'
 
-import { createServiceStarter } from '../../scripts/local-service-supervisor.mjs'
+import { createServiceStarter, requestRunnerExit } from '../../scripts/local-service-supervisor.mjs'
 
 test('does not start another process when a supervised service is healthy', async () => {
   let processStarts = 0
@@ -58,4 +59,41 @@ test('reports a service that fails its startup health check', async () => {
   })
 
   await assert.rejects(starter.start(), /Runner 启动命令已执行，但健康检查未在 5 秒内通过/)
+})
+
+test('overlapping restarts wait for the same clean exit and healthy replacement', async () => {
+  const child = new EventEmitter()
+  child.connected = true
+  const events = []
+  child.send = message => events.push(message.type)
+  const health = [false, true]
+  const starter = createServiceStarter({
+    name: 'Runner',
+    stopForRestart: () => requestRunnerExit(child),
+    startProcess: () => { events.push('spawn'); return 1010 },
+    isHealthy: async () => { events.push('check'); return health.shift() },
+    waitForDelay: async () => undefined,
+  })
+  const restarts = Promise.all([starter.restart(), starter.restart()])
+  await assert.rejects(starter.start(), { statusCode: 409 })
+  assert.deepEqual(events, ['restart-if-idle'])
+  child.emit('exit', 0)
+  assert.deepEqual(await restarts, Array(2).fill({ status: 'restarted', pid: 1010 }))
+  assert.deepEqual(events, ['restart-if-idle', 'spawn', 'check', 'check'])
+})
+
+test('refused or unmanaged restart leaves the running service available', async () => {
+  const child = new EventEmitter()
+  child.connected = true
+  child.send = () => child.emit('message', { type: 'restart-refused', error: '流水线执行中' })
+  const starter = createServiceStarter({
+    name: 'Runner',
+    stopForRestart: () => requestRunnerExit(child),
+    startProcess: () => assert.fail('must not spawn a second service'),
+    isHealthy: async () => true,
+  })
+  await assert.rejects(starter.restart(), { statusCode: 409, message: '流水线执行中' })
+  assert.equal(child.listenerCount('exit'), 0)
+  assert.deepEqual(await starter.start(), { status: 'already-running' })
+  await assert.rejects(requestRunnerExit(null), { statusCode: 409 })
 })

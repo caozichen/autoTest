@@ -2,9 +2,12 @@
 import { formatDateTime } from '@/utils/date-time'
 import { computed, ref, watch } from 'vue'
 import { ElCollapse, ElCollapseItem, ElMessage } from 'element-plus'
+import { Promotion } from '@element-plus/icons-vue'
 import type { TestEnvironment } from '@/domain/environment'
+import type { EnvironmentLoginResult } from '@/domain/environment-login'
 import { services } from '@/services/container'
-import type { EnvironmentSession } from '@/services/environments/local-environment-session.service'
+import { prepareEnvironmentSession, type EnvironmentSession } from '@/services/environments/local-environment-session.service'
+import EnvironmentLoginResultDialog from './EnvironmentLoginResultDialog.vue'
 
 const props = defineProps<{ modelValue: boolean; environment: TestEnvironment | null }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; changed: [] }>()
@@ -15,6 +18,9 @@ const saved = ref<EnvironmentSession | null>(null)
 const loading = ref(false)
 const loadFailed = ref(false)
 const saving = ref(false)
+const activeTest = ref<symbol | null>(null)
+const loginResult = ref<EnvironmentLoginResult | null>(null)
+const resultVisible = ref(false)
 const savedExpiryInput = computed(() => {
   if (saved.value?.expiresAt == null) return ''
   const date = new Date(saved.value.expiresAt)
@@ -29,6 +35,9 @@ const status = computed(() => !saved.value ? '尚未导入匹配的登录态'
 watch(() => [props.modelValue, props.environment] as const, async ([visible, environment], _previous, onCleanup) => {
   let cancelled = false
   onCleanup(() => { cancelled = true })
+  activeTest.value = null
+  resultVisible.value = false
+  loginResult.value = null
   token.value = ''
   saved.value = null
   accountLabel.value = ''
@@ -53,19 +62,38 @@ watch(() => [props.modelValue, props.environment] as const, async ([visible, env
   } finally { if (!cancelled) loading.value = false }
 }, { immediate: true })
 
+function sessionDraft() {
+  // Preserve the original instant if the local hour repeats during a DST change.
+  const expiry = expiresAt.value === savedExpiryInput.value
+    ? saved.value?.expiresAt ?? null
+    : expiresAt.value ? new Date(expiresAt.value).getTime() : null
+  return { token: token.value, accountLabel: accountLabel.value, expiresAt: expiry }
+}
+
+async function testLogin(): Promise<void> {
+  const environment = props.environment
+  if (!environment?.enabled || environment.auth.strategy !== 'reuse-session'
+    || activeTest.value || loading.value || loadFailed.value || saving.value || !token.value.trim()) return
+  const request = Symbol()
+  activeTest.value = request
+  try {
+    const session = prepareEnvironmentSession(environment, sessionDraft())
+    const result = await services.environmentLogin.login(environment, session)
+    if (activeTest.value !== request) return
+    loginResult.value = result
+    resultVisible.value = true
+  } catch (error) {
+    if (activeTest.value === request) ElMessage.error(error instanceof Error ? error.message : '登录测试失败')
+  } finally {
+    if (activeTest.value === request) activeTest.value = null
+  }
+}
+
 async function save(): Promise<void> {
-  if (!props.environment || loading.value || loadFailed.value || saving.value) return
+  if (!props.environment || loading.value || loadFailed.value || saving.value || activeTest.value) return
   saving.value = true
   try {
-    // Keep the original instant when a repeated local hour is ambiguous during a DST change.
-    const expiry = expiresAt.value === savedExpiryInput.value
-      ? saved.value?.expiresAt ?? null
-      : expiresAt.value ? new Date(expiresAt.value).getTime() : null
-    await services.environmentSessions.save(props.environment, {
-      token: token.value,
-      accountLabel: accountLabel.value,
-      expiresAt: expiry,
-    })
+    await services.environmentSessions.save(props.environment, sessionDraft())
     token.value = ''
     emit('changed')
     emit('update:modelValue', false)
@@ -117,9 +145,13 @@ async function clear(): Promise<void> {
           <p>本功能复用 Token，不会接管已有标签页。仅依赖 Cookie 的网站暂不适用。</p>
         </el-collapse-item>
       </el-collapse>
-      <el-form v-loading="loading" :disabled="loading || loadFailed || saving" label-position="top" @submit.prevent="save">
+      <el-form v-loading="loading" :disabled="loading || loadFailed || saving || !!activeTest" label-position="top" @submit.prevent="save">
         <el-form-item :label="saved ? 'Token（可直接修改）' : '已有登录态 Token'" required>
-          <el-input v-model="token" type="text" autocomplete="off" :spellcheck="false" aria-label="已有登录态 Token" placeholder="Token 或 Bearer 开头的完整 Authorization 值" />
+          <el-input v-model="token" type="text" autocomplete="off" :spellcheck="false" aria-label="已有登录态 Token" placeholder="Token 或 Bearer 开头的完整 Authorization 值">
+            <template #append>
+              <el-button :icon="Promotion" :loading="!!activeTest" :disabled="!token.trim() || !environment.enabled" @click="testLogin">测试登录</el-button>
+            </template>
+          </el-input>
         </el-form-item>
         <el-form-item label="账号备注（用于区分账号，不参与登录）">
           <el-input v-model="accountLabel" maxlength="80" placeholder="例如：生产测试账号" />
@@ -132,11 +164,14 @@ async function clear(): Promise<void> {
       <p class="session-details">如脚本提示未登录、Token 失效或 HTTP 401，请重新手动登录并更新此处的 Token。</p>
     </template>
     <template #footer>
-      <el-button v-if="saved" type="danger" plain :disabled="saving || loading" @click="clear">清除登录态</el-button>
+      <el-button v-if="saved" type="danger" plain :disabled="saving || loading || !!activeTest" @click="clear">清除登录态</el-button>
       <el-button :disabled="saving" @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="!token.trim() || loading || loadFailed" @click="save">保存登录态</el-button>
+      <el-button type="primary" :loading="saving" :disabled="!token.trim() || loading || loadFailed || !!activeTest" @click="save">保存登录态</el-button>
     </template>
   </el-dialog>
+  <EnvironmentLoginResultDialog
+    v-model="resultVisible" :environment="environment" :result="loginResult" :applied-variable="null"
+  />
 </template>
 
 <style scoped>

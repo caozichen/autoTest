@@ -1,4 +1,9 @@
-import { detailFieldRows, parseFieldIdentities } from './support/submission-detail-fields.mjs'
+import { assertDetailChoiceSupplements, detailFieldRows, parseFieldIdentities } from './support/submission-detail-fields.mjs'
+import { assertSupplementPayload } from './support/form-public-enhancements.mjs'
+import { parseChoiceSupplements, editChoiceSupplements, expectedSupplementEditSnapshot, readPublicChoiceStock } from './support/submission-management-enhancements.mjs'
+import { stableChoiceOptions } from './support/form-choice-contract.mjs'
+import { assertSubmissionScore, OPTION_SCORES } from './support/form-scoring.mjs'
+import { selectOption } from './form-lpxavn-submit.ui.spec.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
 import { parseSearchSamples, assertPersistedSearchSamples } from './support/submission-search-samples.mjs'
 import { scaleTimeout } from './support/environment-timeouts.mjs'
@@ -136,7 +141,7 @@ function parseSubmissionAssertions(value) {
   const fields = normalizeFieldAssertions(parsed.fields)
   const editFields = normalizeEditFieldAssertions(parsed.editFields)
   const unknownKeys = Object.keys(parsed).filter((key) => (
-    !['title', 'status', 'texts', 'fields', 'editFields', 'primaryContactName', 'groupContactName', 'searchSamples', 'fieldIdentities'].includes(key)
+    !['title', 'status', 'texts', 'fields', 'editFields', 'primaryContactName', 'groupContactName', 'searchSamples', 'fieldIdentities', 'choiceSupplements', 'totalScore'].includes(key)
   ))
   if (unknownKeys.length > 0) {
     throw new Error(`SUBMISSION_ASSERTIONS 包含不支持的配置项：${unknownKeys.join(', ')}`)
@@ -147,6 +152,8 @@ function parseSubmissionAssertions(value) {
     texts,
     fields,
     editFields,
+    ...(parsed.totalScore === undefined ? {} : { totalScore: parsed.totalScore }),
+    ...(parsed.choiceSupplements === undefined ? {} : { choiceSupplements: parseChoiceSupplements(parsed.choiceSupplements) }),
     ...(parsed.fieldIdentities === undefined ? {} : { fieldIdentities: parseFieldIdentities(parsed.fieldIdentities, Object.fromEntries(fields.map(field => [field.label, field.expectedText]))) }),
     ...(parsed.searchSamples === undefined ? {} : { searchSamples: parseSearchSamples(parsed.searchSamples) }),
     configuredAssertionCount: Number(Boolean(title))
@@ -554,7 +561,7 @@ function submissionAnswerSnapshot(payload, { formId, submissionId }) {
     flowExpect(String(item.item_key ?? ''), '答案快照题目必须有稳定 item_key').toMatch(/\S+/)
     flowExpect(Number(item.revision_no), '提报详情题目必须取自提报原版本').toBe(revisionNo)
     return stableAnswerValue({ item_key: item.item_key, type_code: item.type_code, label: item.label,
-      group_code: item.group_code, item_kind: item.item_kind, sort: Number(item.sort ?? 0), option: item.option, common_config: item.common_config,
+      group_code: item.group_code, item_kind: item.item_kind, sort: Number(item.sort ?? 0), option: stableChoiceOptions(item.option), common_config: item.common_config,
       rule_config: item.rule_config,
       value: Array.isArray(item.value) ? item.value.map(entry => ({ answer_item_key: entry.answer_item_key, answer: entry.answer })) : item.value,
       answer: item.answer })
@@ -600,13 +607,14 @@ function assertSubmissionAnswersPreserved(before, after, editValues = {}) {
   }
 }
 
-async function readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId) {
+async function readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId, expectedScore) {
   const url = `${apiBaseUrl.replace(/\/+$/, '')}/be/form/${encodeURIComponent(formId)}/submission/${encodeURIComponent(submissionId)}`
   const result = await page.evaluate(async endpoint => {
     const response = await fetch(endpoint, { headers: { Authorization: localStorage.getItem('token') ?? '' } })
     return { ok: response.ok, body: await response.json() }
   }, url)
   flowExpect(result.ok, '提报答案独立回读 HTTP 必须成功').toBe(true)
+  assertSubmissionScore(result.body?.data?.submission, expectedScore, '后台编辑详情')
   return submissionAnswerSnapshot(result.body, { formId, submissionId })
 }
 
@@ -737,7 +745,11 @@ export async function run({
     const editButton = await assertInitialDetailStructure(page, { submissionId, assertions })
     await assertPersistedSearchSamples(page, { apiBaseUrl, formId, submissionId, searchSamples: assertions.searchSamples })
     const originalAnswers = verifyPersistence ? await detailAnswersSnapshot(page) : null
-    const originalApiAnswers = verifyPersistence ? await readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId) : null
+    const scoreEnabled = typeof assertions.totalScore === 'string'
+    const originalApiAnswers = verifyPersistence || assertions.choiceSupplements || scoreEnabled
+      ? await readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId, assertions.totalScore) : null
+    const stockOptions = { siteBaseUrl, formId, ignoreHTTPSErrors, recordApiResponse }
+    const originalStock = assertions.choiceSupplements ? await readPublicChoiceStock(browser, stockOptions) : null
     if (originalApiAnswers) resolveEditedAnswerKeys(originalApiAnswers, editValues)
     await waitForPrerequisites('进入编辑前')
 
@@ -749,6 +761,37 @@ export async function run({
     await flowExpect(page, '进入编辑态后必须保持原提报地址').toHaveURL(detailUrl)
     networkObserver.setPhase('编辑字段')
     const appliedEditFields = await applyEditValues(page, editValues)
+    const editedSupplements = assertions.choiceSupplements
+      ? await editChoiceSupplements(page, originalApiAnswers, assertions.choiceSupplements) : undefined
+    let expectedAnswers = editedSupplements ? expectedSupplementEditSnapshot(originalApiAnswers, editedSupplements) : originalApiAnswers
+    let expectedStock = originalStock
+    let selectEdit
+    if (scoreEnabled) {
+      expectedAnswers = structuredClone(expectedAnswers)
+      const select = expectedAnswers.items.find(item => !item.group_code && item.type_code === 'select')
+      const choices = select?.option?.choices
+      flowExpect(choices?.map(choice => choice.assigned_value), '下拉题必须保留发布时配置的两个分数').toEqual(OPTION_SCORES.select)
+      const entry = select.value.find(row => row.answer_item_key === select.item_key)
+      const previous = entry?.answer?.value
+      flowExpect(previous, '原下拉题应有且仅有一个答案').toHaveLength(1)
+      const oldIndex = choices.findIndex(choice => choice.value === previous[0])
+      flowExpect(oldIndex, '原下拉答案属于本次发布的选项').toBeGreaterThanOrEqual(0)
+      const next = choices[1 - oldIndex]
+      // The open Reka listbox hides its trigger from the accessibility tree.
+      // Keep the same DOM locator used by the public and admin-create flows.
+      const trigger = page.locator(`[data-item-key=${JSON.stringify(select.item_key)}] [role="combobox"]:visible`)
+      await flowExpect(trigger, '计分下拉题必须有唯一可见的编辑控件').toHaveCount(1)
+      await selectOption(page, trigger, next.name ?? next.title, '修改计分下拉题', logger)
+      selectEdit = { key: select.item_key, value: next.value }
+      entry.answer.value = [next.value]
+      submissionAssertions.totalScore = (Number(assertions.totalScore) - Number(OPTION_SCORES.select[oldIndex])
+        + Number(OPTION_SCORES.select[1 - oldIndex])).toFixed(2)
+      if (originalStock) {
+        expectedStock = structuredClone(originalStock)
+        expectedStock[select.item_key][previous[0]] += 1
+        expectedStock[select.item_key][next.value] -= 1
+      }
+    }
     if (captureSuccessScreenshots && artifactWriter?.captureScreenshot) {
       await artifactWriter.captureScreenshot(page, 'screenshots/submission-edit-ready.png', { fullPage: true })
     }
@@ -771,6 +814,12 @@ export async function run({
     if (capturedUpdate.error) throw capturedUpdate.error
     const { response: updateResponseObject, outcome: updateOutcome } = capturedUpdate.value
     const updateResponse = updateOutcome.body
+    if (selectEdit) {
+      flowExpect(updateResponseObject.request().postDataJSON().answers[selectEdit.key]?.value, '后台编辑请求必须提交新计分选项').toEqual([selectEdit.value])
+      assertSubmissionScore(updateResponse?.data, submissionAssertions.totalScore, '编辑后重新计分')
+    }
+    if (editedSupplements) assertSupplementPayload(updateResponseObject.request().postDataJSON().answers,
+      Object.fromEntries(Object.entries(editedSupplements).map(([key, values]) => [key, Object.values(values)])))
     expect(
       updateResponseObject.request().headers().authorization,
       '保存提报修改请求必须携带环境 Token',
@@ -803,11 +852,18 @@ export async function run({
       await waitForUiReady(page, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
       await assertInitialDetailStructure(page, { submissionId, assertions, verifyConfiguredAssertions: false })
       await assertAppliedDetailValues(page, editValues)
-      if (appliedEditFields.length === 0) {
+      if (appliedEditFields.length === 0 && !editedSupplements && !selectEdit) {
         expect(await detailAnswersSnapshot(page), '原答案直接提交并刷新后，全部题目答案、矩阵、附件和图片应保持一致').toEqual(originalAnswers)
       }
-      assertSubmissionAnswersPreserved(originalApiAnswers,
-        await readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId), editValues)
+      assertSubmissionAnswersPreserved(expectedAnswers,
+        await readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId, submissionAssertions.totalScore), editValues)
+    }
+    if (!verifyPersistence && (editedSupplements || selectEdit)) assertSubmissionAnswersPreserved(expectedAnswers,
+      await readSubmissionAnswerSnapshot(page, apiBaseUrl, formId, submissionId, submissionAssertions.totalScore), editValues)
+    if (editedSupplements) {
+      await assertDetailChoiceSupplements(page, originalApiAnswers.items, editedSupplements)
+      expect(await readPublicChoiceStock(browser, stockOptions), '编辑后名额只应按实际改变的选项增减').toEqual(expectedStock)
+      submissionAssertions.choiceSupplements = editedSupplements
     }
     await assertPersistedSearchSamples(page, { apiBaseUrl, formId, submissionId, searchSamples: assertions.searchSamples })
     if (captureSuccessScreenshots && artifactWriter?.captureScreenshot) {

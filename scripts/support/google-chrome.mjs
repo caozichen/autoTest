@@ -1,5 +1,8 @@
 import { scaleTimeout } from './environment-timeouts.mjs'
 import { chromium } from '@playwright/test'
+import { currentRequestRetry } from './business-request-retry.mjs'
+import { installDirectRequestRetry } from './direct-request-retry.mjs'
+import { installPageGatewayRetry } from './browser-gateway-retry.mjs'
 
 function assertChromeCanLaunch() {
   const isCodexMacSandbox = process.platform === 'darwin'
@@ -13,7 +16,35 @@ function assertChromeCanLaunch() {
   }
 }
 
-export function launchGoogleChrome(options = {}) {
+export async function launchGoogleChrome(options = {}) {
   assertChromeCanLaunch()
-  return chromium.launch({ channel: 'chrome', headless: true, timeout: scaleTimeout(60_000), ...options })
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: scaleTimeout(60_000), ...options })
+  const policy = currentRequestRetry()
+  if (!policy) return browser
+
+  const newContext = browser.newContext.bind(browser)
+  browser.newContext = async options => {
+    const context = await newContext(options)
+    installDirectRequestRetry(context.request, policy, options?.baseURL)
+    const ready = new WeakMap()
+    function track(page) {
+      if (!ready.has(page)) {
+        const installed = installPageGatewayRetry(page, policy, options)
+        installed.catch(error => {
+          if (!page.isClosed() && !policy.signal.aborted) policy.onFailure(error)
+        })
+        ready.set(page, installed)
+      }
+      return ready.get(page)
+    }
+    context.on('page', track)
+    const newPage = context.newPage.bind(context)
+    context.newPage = async () => {
+      const page = await newPage()
+      await track(page)
+      return page
+    }
+    return context
+  }
+  return browser
 }

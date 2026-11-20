@@ -1,3 +1,4 @@
+import { createBlankForm } from './support/form-create-entry.mjs'
 import { getFormListRecords } from './support/form-list-response.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
@@ -21,6 +22,7 @@ import {
 import { launchGoogleChrome } from './support/google-chrome.mjs'
 import { configurePostCollectionSettings, assertStoredSettings } from './support/form-post-collection-settings.mjs'
 import { inspectSettingsPreview } from './support/form-settings-preview.mjs'
+import { configureDesignerChoices, createChoiceEnhancementContract, assertChoiceEnhancementPersistence } from './support/form-enhanced-settings.mjs'
 
 import {
   closePlaywrightHandles,
@@ -353,9 +355,10 @@ function waitForExactResponse(page, method, pathnameSuffix) {
   return pending
 }
 
-async function fetchFormDetail(page, apiBaseUrl, formId, authorization, resource = '') {
+async function fetchFormDetail(page, apiBaseUrl, formId, authorization, resource = '', { draft = false } = {}) {
   const label = resource === 'notification/template' ? '发布后通知模板' : '表单详情'
-  const detailUrl = new URL(`be/form/${encodeURIComponent(formId)}${resource ? `/${resource}` : ''}`, `${apiBaseUrl.replace(/\/+$/, '')}/`).toString()
+  const detailUrl = new URL(`be/form/${encodeURIComponent(formId)}${resource ? `/${resource}` : ''}`, `${apiBaseUrl.replace(/\/+$/, '')}/`)
+  if (draft) detailUrl.searchParams.set('draft', '1')
   const result = await page.evaluate(async ({ url, token }) => {
     try {
       const response = await fetch(url, { headers: { Authorization: token } })
@@ -372,7 +375,7 @@ async function fetchFormDetail(page, apiBaseUrl, formId, authorization, resource
         error: error instanceof Error ? error.message : String(error),
       }
     }
-  }, { url: detailUrl, token: authorization })
+  }, { url: detailUrl.toString(), token: authorization })
   expect(
     result.ok,
     `读取${label}接口应成功，实际 HTTP ${result.status}${result.error ? `：${result.error}` : ''}`,
@@ -920,6 +923,8 @@ async function addContactFieldsToGroup(page, formId, logger) {
       /是否收录联系人|是否收錄聯絡人/,
       `题组内${FIELD_LABELS[type]}收录联系人`,
     )
+    // 1112 手机属性面板挂载后会读短信余额；切换下一题前等待读取完成，避免卸载时取消请求。
+    if (type === 'mobile') await waitForContactPageReady(page, () => scaleTimeout(ACTION_TIMEOUT_MS))
   }
   logger('success', '题组内已加入姓名、手机号、邮箱，且全部开启收录联系人')
   return groupKey
@@ -1146,6 +1151,7 @@ async function ensureIgnoreStrategyInSettings(page, logger) {
 export async function run({
   siteBaseUrl,
   apiBaseUrl,
+  environmentCode,
   ignoreHTTPSErrors = false,
   extraHTTPHeaders,
   variables = {},
@@ -1240,15 +1246,7 @@ export async function run({
     await expect(page, 'Token 生效后不应跳转登录页').not.toHaveURL(/\/login(?:[/?#]|$)/)
 
     networkObserver.setPhase('创建空白表单')
-    const createResponse = await waitForApiResponse(
-      page,
-      '/be/form',
-      () => clickWhenReady(page.getByText(/从空白表单开始|從空白表[單格]開始/, { exact: true })),
-      '通过页面创建空白表单',
-    )
-    await page.waitForURL(/\/form-activity\/designer\?[^#]*id=/, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-    formId = new URL(page.url()).searchParams.get('id') || String(createResponse.body?.data?.id ?? '')
-    if (!formId) throw new Error('创建表单后 URL 或响应中未返回表单 id')
+    formId = await createBlankForm(page, logger)
     logger('success', '已通过页面进入表单设计器', { formId })
 
     networkObserver.setPhase('设计全题型表单')
@@ -1292,6 +1290,18 @@ export async function run({
       endDate,
       logger,
     )
+    await configureDesignerChoices({ page, ensurePropertySwitchChecked, logger })
+    if (environmentCode === 'CN_PROD' || environmentCode === 'TEST') {
+      const smsBalancePromise = waitForExactResponse(page, 'GET', '/be/sms/balance')
+      smsBalancePromise.catch(() => undefined)
+      await clickWhenReady(fieldLocator(page, 'mobile'))
+      const smsBalanceOutcome = await inspectBusinessResponse(await smsBalancePromise, '手机号属性短信余额')
+      flowExpect(smsBalanceOutcome.succeeded, '手机号属性短信余额必须读取成功').toBe(true)
+      const smsBalance = smsBalanceOutcome.body?.data?.remaining_num
+      flowExpect(Number.isInteger(smsBalance) && smsBalance >= 0, '短信余额必须为非负整数').toBe(true)
+      const balanceRow = page.locator('.fb-edit-aside').getByText(/^(账户短信余量|帳戶短訊餘量)$/).locator('..')
+      await expect(balanceRow, '手机号属性应显示实际短信余额').toContainText(smsBalance.toLocaleString('en-US'))
+    }
     await configureCascader(page, logger)
     await addContactFieldsToGroup(page, formId, logger)
     await configureLayoutFields(page, logger)
@@ -1316,6 +1326,10 @@ export async function run({
     flowExpect(configSaveOutcome.succeeded, '保存表单配置必须成功，才能继续发布').toBe(true)
     const itemsPayload = parseRequestPayload(itemSaveResponse.request(), '保存表单题目')
     const configPayload = parseRequestPayload(configSaveResponse.request(), '保存表单配置')
+    const enhancementChoices = createChoiceEnhancementContract(itemsPayload.items)
+    const savedChoiceDetail = await fetchFormDetail(page, apiBaseUrl, formId, authorization)
+    assertChoiceEnhancementPersistence(savedChoiceDetail?.data?.items ?? savedChoiceDetail?.data?.form?.items ?? [],
+      enhancementChoices, '选择题草稿独立回读')
     const savedRevisionNo = assertSavedPayloads({
       itemsPayload,
       configPayload,
@@ -1340,6 +1354,7 @@ export async function run({
       page, formId, title, siteBaseUrl, logger, artifactWriter, imagePath, signal,
       uploadImage: uploadImageThroughBrowser,
       inspectBusinessResponse,
+      enhancementItems: itemsPayload.items, enhancementChoices,
       readForm: async () => {
         const detail = await fetchFormDetail(page, apiBaseUrl, formId, authorization)
         return detail?.data?.form ?? detail?.data
@@ -1418,6 +1433,8 @@ export async function run({
 
     networkObserver.setPhase('读取发布契约')
     const formDetailResponse = await fetchFormDetail(page, apiBaseUrl, formId, authorization)
+    assertChoiceEnhancementPersistence(formDetailResponse?.data?.items ?? formDetailResponse?.data?.form?.items ?? [],
+      enhancementChoices, '选择题发布后独立回读')
     if (settings) {
       const templates = await fetchFormDetail(page, apiBaseUrl, formId, authorization, 'notification/template')
       settings.publishedNotifications = assertStoredSettings(formDetailResponse?.data?.form ?? formDetailResponse?.data,

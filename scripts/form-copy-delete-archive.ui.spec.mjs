@@ -1,4 +1,5 @@
 import { getFormListRecords } from './support/form-list-response.mjs'
+import { assertCopiedConfiguration, inspectCopiedForm } from './support/form-copy-inheritance.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
 import { attachNetworkObserver } from './support/api-response-recorder.mjs'
@@ -264,7 +265,10 @@ export async function run({
     await waitForDesignerBootstrap(page, logger)
     await expect(page, '设计器必须打开第一次复制的表单')
       .toHaveURL(new RegExp(`/form-activity/designer\\?id=${first.id}(?:[&#]|$)`))
-    // 后续对话增加复制表单内部题目与设置校验时，在此处扩展。
+    observer.setPhase('复制后题目与结果设置继承')
+    await inspectCopiedForm({ page, apiBaseUrl, authorization, formId: first.id,
+      sourceDetail, logger, label: '第一次 UI 复制' })
+    await waitForDesignerBootstrap(page, logger)
     const { body: publishBody } = await publishFormFromDesigner(page, {
       formId: first.id, logger, label: '第一次复制发布',
     })
@@ -275,6 +279,7 @@ export async function run({
     })
     await dismissFormOnboarding(page)
     const firstPublishedDetail = await fetchFormDetail(page, apiBaseUrl, first.id, authorization)
+    assertCopiedConfiguration(sourceDetail, firstPublishedDetail, '第一次复制发布后')
     expect(formData(firstPublishedDetail).status, '第一次复制详情应已发布').toBe('published')
     const publishedCopies = await searchList(page, copyTitle, '第一次复制发布后')
     const publishedFirst = publishedCopies.find(record => formId(record) === first.id)

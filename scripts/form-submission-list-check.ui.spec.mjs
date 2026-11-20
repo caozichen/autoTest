@@ -1,5 +1,7 @@
+import { assertSubmissionScore } from './support/form-scoring.mjs'
 import { detailFieldRows, parseFieldIdentities } from './support/submission-detail-fields.mjs'
-import { resolveAdminLocale } from './support/admin-locale.mjs'
+import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel } from './support/submission-management-enhancements.mjs'
+import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { parseSearchSamples } from './support/submission-search-samples.mjs'
 import { clickWhenReady, observeUiReadiness } from './support/ui-readiness.mjs'
 import { scaleTimeout } from './support/environment-timeouts.mjs'
@@ -137,7 +139,7 @@ function assertConsistentName(explicitName, fieldName, label) {
 function parseSubmissionAssertions(value) {
   const parsed = parseJsonObject(value, 'SUBMISSION_ASSERTIONS')
   const unknownKeys = Object.keys(parsed).filter((key) => (
-    !['title', 'primaryContactName', 'groupContactName', 'fields', 'searchSamples', 'fieldIdentities'].includes(key)
+    !['title', 'primaryContactName', 'groupContactName', 'fields', 'searchSamples', 'fieldIdentities', 'choiceSupplements', 'totalScore'].includes(key)
   ))
   if (unknownKeys.length > 0) {
     throw new Error(`SUBMISSION_ASSERTIONS 包含不支持的配置项：${unknownKeys.join(', ')}`)
@@ -168,6 +170,8 @@ function parseSubmissionAssertions(value) {
     primaryContactName,
     groupContactName,
     fields,
+    ...(parsed.totalScore === undefined ? {} : { totalScore: parsed.totalScore }),
+    ...(parsed.choiceSupplements === undefined ? {} : { choiceSupplements: parseChoiceSupplements(parsed.choiceSupplements) }),
     ...(parsed.fieldIdentities === undefined ? {} : { fieldIdentities: parseFieldIdentities(parsed.fieldIdentities, fields) }),
     ...(parsed.searchSamples === undefined ? {} : { searchSamples: parseSearchSamples(parsed.searchSamples) }),
     configuredAssertionCount: Number(Boolean(title))
@@ -435,16 +439,27 @@ function filterCardLocator(page) {
   return page.locator('.comp-filter-card:visible, main .filter-card:visible')
 }
 
-async function resolveTab(page, pattern, message) {
+async function resolveTab(page, pattern, message, logger = () => undefined) {
   const tabs = page.locator('.arco-tabs-tab')
   await expect.poll(() => tabs.count(), {
     message: '提报列表页应至少显示提报详情和联系人信息两个 Tab',
   }).toBeGreaterThanOrEqual(2)
-  const translatedMatches = tabs.filter({ hasText: pattern })
-  await expect(translatedMatches, `${message}应使用受支持的简体、繁体或英文文案`).toHaveCount(1)
-  // Extra tabs are valid. Only an absent/ambiguous target prevents safe navigation.
-  await flowExpect(translatedMatches, `${message}必须能唯一定位，避免切换到付款等其他页面`).toHaveCount(1)
-  return translatedMatches
+  const reply = pattern === DETAILS_TAB_PATTERN
+  let target = tabs.filter({ hasText: pattern })
+  if (reply && !await target.count()) {
+    // The reply tab has its own tooltip. Check the active pane and its reply table
+    // before using the active tab when the label is completely unfamiliar.
+    const replyTable = page.locator('.form-activity-preview-table-toolbar:visible')
+    if (await replyTable.count() === 1) target = page.locator('.arco-tabs-tab-active:visible')
+  }
+  await flowExpect(target, `${message}必须能唯一定位，避免切换到付款等其他页面`).toHaveCount(1)
+  const title = target.locator('.submission-preview-tab-title > span:first-child')
+  const actual = await title.count() === 1 ? await title.innerText()
+    : (await target.innerText()).replace(/\s*[（(][\d,.\s]+[)）]\s*$/, '').trim()
+  await warnFixedCopy(page, logger, message, actual, reply
+    ? { 'zh-CN': '反馈记录', 'zh-HK': '回饋記錄', 'en-US': 'Feedback Records' }
+    : { 'zh-CN': '联系人信息', 'zh-HK': '聯絡人資訊', 'en-US': 'Contact Information' })
+  return target
 }
 
 async function assertTopInformation(page, assertions) {
@@ -571,6 +586,7 @@ async function openAndInspectDetail(page, {
   await flowExpect(detailInspection.httpSucceeded && detailInspection.businessSucceeded,
     '详情接口必须成功后才能校验目标答卷').toBe(true)
   const submission = detailInspection.body?.data?.submission ?? detailInspection.body?.data
+  assertSubmissionScore(submission, assertions.totalScore, '后台列表详情')
   expect(submission?.id, '详情接口答卷 ID 应与目标提报 ID 完全一致').toBe(submissionId)
   await flowExpect(submission?.id, '答卷 ID 不匹配时应停止后续详情检查').toBe(submissionId)
   expect(submission?.form_id, '详情接口答卷所属表单 ID 应与当前表单完全一致').toBe(formId)
@@ -930,6 +946,7 @@ async function runSubmissionSearchCase(page, {
   expectMatch = true,
   sampleValue,
   channelTitle,
+  choiceSupplements,
 }) {
   const field = filterCard.locator('.filter-card-field').filter({
     has: page.locator('.filter-card-label').filter({
@@ -962,7 +979,7 @@ async function runSubmissionSearchCase(page, {
     const isChoice = await choiceControl.count() > 0
     const isChannelChoice = isChoice && definition.value === 'filter[channel]'
     const selectedLabel = isChannelChoice ? channelTitle || value
-      : isChoice ? value.split(/[,，]/)[0].trim() : value
+      : isChoice ? choiceSearchLabel(value, choiceSupplements?.[definition.value.match(/^filter\[(.+)\]$/)?.[1]]) : value
     expectedQueryValue = emptySample ? `autotest_absent_${submissionId}`
       : definition.value === 'filter[channel]' ? value : createFuzzyProbe(selectedLabel)
     if (queryOverride !== undefined) expectedQueryValue = queryOverride
@@ -1082,6 +1099,7 @@ async function runAllSubmissionSearches(page, {
   logger,
   signal,
   searchSamples,
+  choiceSupplements,
 }) {
   const filterCard = filterCardLocator(page)
   await recordAndRequireCount(filterCard, 1, '提报详情 Tab 应唯一显示筛选区域')
@@ -1120,6 +1138,7 @@ async function runAllSubmissionSearches(page, {
         primaryContactName,
         logger,
         channelTitle: searchSamples?.channel?.title,
+        choiceSupplements,
       }
       const sample = definition.value === 'filter[channel]' ? searchSamples?.channel?.code
         : definition.value === 'filter[remark]' ? searchSamples?.remark : undefined
@@ -1269,7 +1288,7 @@ async function runContactChecks(page, {
   logger,
   signal,
 }) {
-  const contactTab = await resolveTab(page, CONTACT_TAB_PATTERN, '联系人信息 Tab')
+  const contactTab = await resolveTab(page, CONTACT_TAB_PATTERN, '联系人信息 Tab', logger)
   const contactResponsePromise = suppressUnhandledRejection(waitForRequiredResponse(
     page,
     (response) => isContactListResponse(response, apiContext),
@@ -1554,9 +1573,10 @@ export async function run({
     if (initialInspection.targetIndex < 0) {
       throw new Error(`列表中无法定位目标提报，停止后续点击：${submissionId}`)
     }
+    assertSubmissionScore(initialInspection.targetRecord, assertions.totalScore, '后台提报列表')
 
     const topInformation = await assertTopInformation(page, assertions)
-    const detailsTab = await resolveTab(page, DETAILS_TAB_PATTERN, '提报详情 Tab')
+    const detailsTab = await resolveTab(page, DETAILS_TAB_PATTERN, '反馈记录页签', logger)
     await expect(detailsTab, '页面初始应激活提报详情 Tab').toHaveClass(/arco-tabs-tab-active/)
     const initialTargetRow = await targetRowFromIndex(page, initialInspection.targetIndex)
     const initialTargetRowText = normalizeWhitespace(await initialTargetRow.innerText())
@@ -1622,6 +1642,11 @@ export async function run({
     const targetRowAfterSettings = await targetRowFromIndex(page, returnedInspection.targetIndex)
     await recordAndRequireVisible(targetRowAfterSettings, '保存字段设置后目标提报行应仍然可见')
     const rowValues = await rowValuesByHeader(page, targetRowAfterSettings)
+    let sortingChecks = []
+    if (assertions.choiceSupplements) {
+      networkObserver.setPhase('提报列表五字段 UI 排序')
+      sortingChecks = await inspectSubmissionSorting(page, { apiBaseUrl, formId, includeScores: assertions.totalScore !== undefined, logger })
+    }
 
     networkObserver.setPhase('逐项验证提报检索')
     const enabledSearchDefinitions = settings.searchDefinitions
@@ -1635,6 +1660,7 @@ export async function run({
       logger,
       signal,
       searchSamples: assertions.searchSamples,
+      choiceSupplements: assertions.choiceSupplements,
     })
     expect(
       submissionSearches.attemptedCount,
@@ -1701,6 +1727,7 @@ export async function run({
       searchFieldCount: settings.searchFieldCount,
       submissionSearchCount: submissionSearches.attemptedCount,
       successfulSubmissionSearchCount: submissionSearches.succeededCount,
+      sortingChecks,
       contactSearchCount: contactSearches.attemptedCount,
       successfulContactSearchCount: contactSearches.succeededCount,
       businessRequestCount,

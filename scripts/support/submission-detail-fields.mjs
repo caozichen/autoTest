@@ -1,4 +1,28 @@
+import { expect } from './recorded-expect.mjs'
+import { expect as flowExpect } from './environment-timeouts.mjs'
+
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+export async function assertDetailChoiceSupplements(page, items, supplements) {
+  for (const [itemKey, texts] of Object.entries(supplements)) {
+    const item = items.find(entry => entry.item_key === itemKey)
+    flowExpect(item, `补充说明题目 ${itemKey} 应存在于答卷详情`).toBeTruthy()
+    // The detail DOM exposes the question label but not its item_key.
+    const title = item.item_label ?? item.itemLabel ?? item.label ?? item.title ?? itemKey
+    const row = page.locator('.reply-section--response .reply-kv__row:not([data-group-code]), .reply-section--response .reply-kv__row[data-group-code=""]')
+      .filter({ has: page.locator('.reply-kv__label').and(page.getByText(title, { exact: true })) })
+    await expect(row, `详情应唯一显示补充说明题目“${title}”`).toHaveCount(1)
+    for (const [value, text] of Object.entries(texts)) {
+      const choice = item.option?.choices?.find(option => String(option.value) === value)
+      flowExpect(choice, `题目 ${itemKey} 应包含选项 ${value}`).toBeTruthy()
+      const label = String(choice.name ?? '').trim() || value
+      const optionLabel = row.locator('.reply-kv__choice > div:first-child').and(page.getByText(label, { exact: true }))
+      const supplement = optionLabel.locator('..').locator('.reply-kv__supplement-text')
+      await expect(supplement, `“${title}”选项“${label}”的补充说明应可见`).toBeVisible()
+      await expect(supplement, `“${title}”选项“${label}”应显示对应的完整补充说明`).toHaveText(text)
+    }
+  }
+}
 
 export function parseDetailReference(reference) {
   const match = String(reference).match(/^(.*?)(?:\[(\d+)\])?$/)

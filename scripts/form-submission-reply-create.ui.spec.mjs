@@ -1,4 +1,7 @@
-import { detailFieldRows } from './support/submission-detail-fields.mjs'
+import { assertDetailChoiceSupplements, detailFieldRows } from './support/submission-detail-fields.mjs'
+import { assertSubmissionScore, expectedSubmissionScore } from './support/form-scoring.mjs'
+import { fillChoiceSupplements, assertSupplementPayload } from './support/form-public-enhancements.mjs'
+import { readPublicChoiceStock } from './support/submission-management-enhancements.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
 import { clickWhenReady, observeUiReadiness } from './support/ui-readiness.mjs'
 import { scaleTimeout } from './support/environment-timeouts.mjs'
@@ -410,7 +413,7 @@ async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptio
   await fillAndAssert(customRadioInput, '其他边界选项', '单项选择-其他')
   const radioChoice = await radioOptionControl(radio, radioOptionValues[data.radio], `单项选择“${data.radio}”`)
   await clickRadioOption(radioChoice, `单项选择“${data.radio}”`)
-  await expect(radioChoice, '单项选择应最终选中“选项1”').toHaveAttribute('data-state', 'checked')
+  await expect(radioChoice, `单项选择应最终选中“${data.radio}”`).toHaveAttribute('data-state', 'checked')
   await expect(customRadio, '切回普通选项后“其他”应取消选中').toHaveAttribute('data-state', 'unchecked')
 
   const checkbox = await requiredField(page, fieldKeys.checkbox, '多项选择')
@@ -887,6 +890,13 @@ export async function run({
     )
     const fieldKeys = publishedContract.fieldKeys
     const title = publishedContract.title
+    const enhancements = linkedFormContract?.settings?.enhancements
+    if (enhancements?.choices?.some(item => item.choices.some(choice => choice.assignedScore !== undefined))) {
+      data.radio = '选项2'
+      data.radioIndex = 1
+    }
+    const stockOptions = { siteBaseUrl, formId, ignoreHTTPSErrors, recordApiResponse }
+    const stockBeforeCreate = enhancements ? await readPublicChoiceStock(browser, stockOptions) : null
     for (const name of [...ROOT_FIELD_NAMES, 'groupUsername', 'groupMobile', 'groupEmail']) {
       await flowExpect(fieldKeys[name], `后续填写依赖 ${name} 的动态 item_key`).toBeTruthy()
     }
@@ -902,6 +912,8 @@ export async function run({
 
     networkObserver.setPhase('单页全题型填写')
     await fillAllFields(page, fieldKeys, data, fixtures, logger, publishedContract.optionValues.radio)
+    const choiceSupplements = enhancements
+      ? await fillChoiceSupplements(page, enhancements, { prefix: '管理员补充' }) : {}
     expect(submissionRequestCount, '字段填写阶段不得提前发送创建 POST').toBe(0)
     await flowExpect(
       submissionRequestCount,
@@ -935,6 +947,7 @@ export async function run({
     expect(validatePageRequestCount, '后台手动创建流程不应调用公开端 validate-page').toBe(0)
 
     let payloadAssertion = { answerFieldCount: 0, indexedFieldCount: 0 }
+    let expectedScore
     if (capturedCreateRequest) {
       expect(capturedCreateRequest.headers().authorization, '创建提报 POST 必须携带环境 Token').toBe(authorization)
       const requestPayload = parseSubmissionRequestPayload(capturedCreateRequest)
@@ -943,6 +956,8 @@ export async function run({
       const updaterName = requestPayload?.updater_name ?? requestPayload?.answers?.updater_name
       expect(String(updaterName ?? '').trim(), '后台创建提报请求应包含当前操作人 updater_name').not.toBe('')
       payloadAssertion = assertSubmissionPayload(requestPayload, data, publishedContract)
+      expectedScore = expectedSubmissionScore(enhancements?.choices, requestPayload.answers)
+      if (enhancements) assertSupplementPayload(requestPayload.answers, choiceSupplements)
     }
 
     const createOutcome = createResponseObject
@@ -972,6 +987,7 @@ export async function run({
     }
 
     networkObserver.setPhase('创建后详情验证')
+    assertSubmissionScore(createOutcome.body.data, expectedScore, '后台创建提报')
     const responseSubmissionId = createOutcome.submissionId
     const expectedDetailUrl = new URL(
       `/form-activity/submission/preview/reply/${encodeURIComponent(responseSubmissionId)}?fid=${encodeURIComponent(formId)}`,
@@ -1001,6 +1017,24 @@ export async function run({
         fixtures,
         fieldKeys: publishedContract.fieldKeys,
       })
+      if (enhancements) {
+        const detailBody = await detailResponses[detailResponses.length - 1].json()
+        assertSubmissionScore(detailBody.data?.submission, expectedScore, '后台代填详情')
+        const expectedSupplements = {}
+        const answers = parseSubmissionRequestPayload(createResponseObject.request()).answers
+        for (const [itemKey, texts] of Object.entries(choiceSupplements)) {
+          const submitted = answers[itemKey]?.supplements ?? {}
+          flowExpect(Object.values(submitted).sort(), `${itemKey} 的选项映射必须包含实际输入的补充说明`)
+            .toEqual(texts.slice().sort())
+          expectedSupplements[itemKey] = submitted
+          const item = detailBody.data.items.find(entry => entry.item_key === itemKey)
+          const entry = item?.value?.find(row => row.answer_item_key === itemKey)
+          expect(entry?.answer?.supplements, `管理员提报详情接口应按选项保存 ${itemKey} 的补充文字`)
+            .toEqual(expectedSupplements[itemKey])
+        }
+        await assertDetailChoiceSupplements(page, detailBody.data.items, expectedSupplements)
+        expect(await readPublicChoiceStock(browser, stockOptions), '管理员 UI 代填不应占用公开选项名额').toEqual(stockBeforeCreate)
+      }
     }
 
     expect(tokenViolations, '所有后台 API 业务请求都必须携带环境 Token').toEqual([])

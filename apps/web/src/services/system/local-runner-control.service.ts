@@ -63,13 +63,30 @@ export class LocalRunnerControlService implements RunnerControlService {
   }
 
   async start(): Promise<RunnerStartResult> {
+    const body = await this.requestControl(this.startUrl, 'start-runner', '启动')
+    if (body.status !== 'started' && body.status !== 'already-running') {
+      throw new Error('Runner 启动接口返回了无法识别的状态')
+    }
+    return {
+      status: body.status,
+      ...(typeof body.pid === 'number' ? { pid: body.pid } : {}),
+    }
+  }
+
+  async restart(): Promise<void> {
+    const url = new URL('/runner/restart', this.startUrl).href
+    const body = await this.requestControl(url, 'restart-runner', '重启')
+    if (body.status !== 'restarted') throw new Error('Runner 重启接口返回了无法识别的状态')
+  }
+
+  private async requestControl(url: string, header: string, label: string) {
     let response: Response
     try {
-      response = await this.fetcher(this.startUrl, {
+      response = await this.fetcher(url, {
         method: 'POST',
         headers: {
           Accept: 'application/json',
-          'X-Autotest-Control': 'start-runner',
+          'X-Autotest-Control': header,
         },
       })
     } catch {
@@ -82,14 +99,8 @@ export class LocalRunnerControlService implements RunnerControlService {
       error?: unknown
     } | null
     if (!response.ok || body?.ok !== true) {
-      throw new Error(typeof body?.error === 'string' ? body.error : `Runner 启动失败（HTTP ${response.status}）`)
+      throw new Error(typeof body?.error === 'string' ? body.error : `Runner ${label}失败（HTTP ${response.status}）`)
     }
-    if (body.status !== 'started' && body.status !== 'already-running') {
-      throw new Error('Runner 启动接口返回了无法识别的状态')
-    }
-    return {
-      status: body.status,
-      ...(typeof body.pid === 'number' ? { pid: body.pid } : {}),
-    }
+    return body
   }
 }

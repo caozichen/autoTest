@@ -198,7 +198,7 @@ function sendHtml(response, html) {
   response.end(html)
 }
 
-function mockApplicationHtml({ mainland = false } = {}) {
+function mockApplicationHtml({ mainland, hasSmsBalance }) {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -445,6 +445,13 @@ function mockApplicationHtml({ mainland = false } = {}) {
       } else if (field.type === 'divider') {
         inner = '<div class="fb-runtime-divider-text">' + escapeHtml(field.label) + '</div>'
       }
+      if (['radio', 'checkbox', 'select'].includes(field.type)) {
+        const optionCount = field.type === 'checkbox' ? field.checkboxOptionCount : 2
+        for (let index = 0; index < optionCount; index += 1) {
+          if (field.settings.optionQuota) inner += '<input data-option-quota-input data-quota-index="' + index + '" value="' + (field.quantities?.[index] || '') + '">'
+          if (field.type !== 'select' && field.settings.choiceSupplement) inner += '<span data-choice-supplement-option><button role="checkbox" aria-checked="' + Boolean(field.supplements?.[index]) + '" data-supplement-index="' + index + '">补充信息</button></span>'
+        }
+      }
       return '<div class="form-field" draggable="true" data-component-type="' + field.type +
         '" data-container-path="' + escapeHtml(containerPath) + '" data-field-key="' + field.key + '">' + inner + '</div>'
     }
@@ -496,6 +503,21 @@ function mockApplicationHtml({ mainland = false } = {}) {
           const index = Number(input.dataset.optionIndex)
           field.optionUploads[index] = await uploadImage(input.files[0], false)
           renderDesignerFields()
+        })
+      })
+      canvas.querySelectorAll('[data-option-quota-input]').forEach((input) => {
+        input.addEventListener('input', () => {
+          const field = fieldByKey(input.closest('.form-field').dataset.fieldKey)
+          field.quantities ||= {}
+          field.quantities[input.dataset.quotaIndex] = Number(input.value)
+        })
+      })
+      canvas.querySelectorAll('[data-supplement-index]').forEach((control) => {
+        control.addEventListener('click', () => {
+          const field = fieldByKey(control.closest('.form-field').dataset.fieldKey)
+          field.supplements ||= {}
+          field.supplements[control.dataset.supplementIndex] = !field.supplements[control.dataset.supplementIndex]
+          control.setAttribute('aria-checked', String(field.supplements[control.dataset.supplementIndex]))
         })
       })
       const description = fields.find((field) => field.type === 'description')
@@ -555,14 +577,39 @@ function mockApplicationHtml({ mainland = false } = {}) {
       if (field.parentGroupCode || (${mainland} && contactPresetTypes.includes(field.type))) {
         html += checkedSwitch('是否收录联系人', 'collectToContact', Boolean(field.settings.collectToContact))
       }
+      if (['radio', 'checkbox', 'select'].includes(field.type)) {
+        html += '<label><button type="button" role="switch" aria-label="启用分数赋值" aria-checked="' + Boolean(field.settings.optionValue) + '" data-setting="optionValue"></button></label>'
+        if (field.settings.optionValue) html += '<button data-option-score-settings>设置选项分数</button>'
+        html += checkedSwitch('选项数量上限', 'optionQuota', Boolean(field.settings.optionQuota))
+        if (field.type !== 'select') html += checkedSwitch('允许补充信息', 'choiceSupplement', Boolean(field.settings.choiceSupplement))
+      }
+      if (field.type === 'mobile' && ${hasSmsBalance}) {
+        html += '<div><span>账户短信余量</span><span>100 条</span></div>'
+        api('/be/sms/balance')
+      }
       editor.innerHTML = html
+      const openScoreDialog = () => {
+        const dialog = document.createElement('div')
+        dialog.setAttribute('role', 'dialog')
+        dialog.setAttribute('aria-label', '设置选项分数')
+        const count = field.type === 'checkbox' ? field.checkboxOptionCount : 2
+        dialog.innerHTML = '<table><tbody>' + Array.from({ length: count }, (_, index) =>
+          '<tr><td><input value="' + (field.scores?.[index] ?? '') + '"></td></tr>').join('') + '</tbody></table><button>保存</button>'
+        document.body.append(dialog)
+        dialog.querySelector('button').onclick = () => {
+          field.scores = [...dialog.querySelectorAll('input')].map(input => input.value)
+          dialog.remove()
+        }
+      }
+      editor.querySelector('[data-option-score-settings]')?.addEventListener('click', openScoreDialog)
       editor.querySelectorAll('[role="switch"]').forEach((control) => {
         control.addEventListener('click', () => {
           const setting = control.dataset.setting
           if (setting === 'required') field.required = !field.required
           else field.settings[setting] = !field.settings[setting]
-          if (setting === 'allowImage') renderDesignerFields()
+          if (['allowImage', 'optionQuota', 'choiceSupplement'].includes(setting)) renderDesignerFields()
           else renderFieldEditor()
+          if (setting === 'optionValue' && field.settings.optionValue) openScoreDialog()
         })
       })
       editor.querySelectorAll('[data-range]').forEach((input) => {
@@ -740,6 +787,17 @@ function mockApplicationHtml({ mainland = false } = {}) {
             title: '选项' + (index + 1), value: 'option_' + (index + 1),
           })) }
         }
+        if (field.type === 'select') item.option = { choices: [1, 2].map(index => ({ title: '选项' + index, value: 'option_' + index })) }
+        if (['radio', 'checkbox', 'select'].includes(field.type)) {
+          commonConfig.option_quota = { enabled: field.settings.optionQuota ? 1 : 2 }
+          commonConfig.option_value = { enabled: field.settings.optionValue ? 1 : 2 }
+          item.option.choices.forEach((choice, index) => { choice.assigned_value = field.scores?.[index] })
+          item.option.choices.forEach((choice, index) => { choice.quantity = field.quantities?.[index] })
+          if (field.type !== 'select') commonConfig.choice_supplement = {
+            enabled: field.settings.choiceSupplement ? 1 : 2,
+            option_values: item.option.choices.filter((choice, index) => field.supplements?.[index]).map(choice => choice.value),
+          }
+        }
         if (field.type === 'number') {
           commonConfig.decimals = 2
           ruleConfig.length = { enabled: field.settings.numberLimit ? 1 : 2, min: 0, max: 100 }
@@ -820,7 +878,7 @@ function mockApplicationHtml({ mainland = false } = {}) {
 
     async function render() {
       if (location.pathname === '/form-activity/index') {
-        app.innerHTML = '<button id="blank" type="button">从空白表单开始</button>'
+        app.innerHTML = '<button id="blank" class="option-card" role="button"><i class="arco-icon-file"></i><span class="option-card-title">从空白表单开始</span></button>'
         document.querySelector('#blank').onclick = async () => {
           const result = await api('/be/form', { method: 'POST', body: '{}' })
           setTimeout(() => { location.href = '/form-activity/designer?id=' + result.data.id }, 100)
@@ -1026,7 +1084,8 @@ function mockApplicationHtml({ mainland = false } = {}) {
 </html>`
 }
 
-async function checkCompleteForm({ mainland, execute }) {
+async function checkCompleteForm({ mainland, environmentCode, execute }) {
+  const hasSmsBalance = environmentCode !== 'HK_PROD'
   const requests = []
   const apiResponses = []
   const signatureRequests = []
@@ -1061,7 +1120,7 @@ async function checkCompleteForm({ mainland, execute }) {
   const additionalSettings = {
     schemaVersion: 1,
     runMarker: 'fixture-settings-202',
-    environment: mainland ? 'CN_PROD' : 'TEST',
+    environment: environmentCode,
     agreement: {
       enabled: true, name: '自动化测试用户协议', readBeforeFill: false, configKey: 'privacy_policy',
       savedParameters: { enabled: 1, confirm_required: 2, name: '自动化测试用户协议', agreements: [{ content: '<p>本次创建测试协议</p>' }] },
@@ -1116,7 +1175,7 @@ async function checkCompleteForm({ mainland, execute }) {
     }
 
     if (!url.pathname.startsWith('/api/')) {
-      sendHtml(response, mockApplicationHtml({ mainland }))
+      sendHtml(response, mockApplicationHtml({ mainland, hasSmsBalance }))
       return
     }
 
@@ -1207,7 +1266,7 @@ async function checkCompleteForm({ mainland, execute }) {
       sendJson(response, {
         code: 0,
         message: 'success',
-        data: { form: {
+        data: { items: savedItemsPayload?.items ?? [], form: {
           edit_token: editToken(), status: published ? 'published' : 'draft',
           id: 202, form_id: 202, form_code: '951000000000000202',
           ...(storedAdditionalSettings ? {
@@ -1226,6 +1285,10 @@ async function checkCompleteForm({ mainland, execute }) {
           } : {}),
         } },
       })
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/api/be/sms/balance') {
+      sendJson(response, { code: 0, data: { remaining_num: 100 } })
       return
     }
     if (request.method === 'GET' && url.pathname === '/api/be/form/202/notification/template') {
@@ -1311,6 +1374,7 @@ async function checkCompleteForm({ mainland, execute }) {
       additionalSettingsCalls = 0
       storedAdditionalSettings = null
       return execute({
+        environmentCode,
         siteBaseUrl: origin + '/',
         apiBaseUrl: origin + '/api',
         ignoreHTTPSErrors: false,
@@ -1353,7 +1417,17 @@ async function checkCompleteForm({ mainland, execute }) {
         },
       })
     }
-    const result = await runScenario()
+    const assertions = []
+    const result = await runWithAssertionRecorder(
+      'form-all-fields-publish',
+      (assertion) => assertions.push(assertion),
+      runScenario,
+    )
+    assert.deepEqual(assertions.filter(({ status }) => status === 'failed').map(({ name }) => name), [])
+    assert.equal(requests.some(({ path }) => path === '/api/be/sms/balance'), hasSmsBalance)
+    assert.equal(assertions.some(({ name, status }) => (
+      name === '手机号属性应显示实际短信余额' && status === 'passed'
+    )), hasSmsBalance)
     assert.equal(screenshotCaptures.length, 0)
 
     assert.equal(result.formId, '202')
@@ -1535,6 +1609,8 @@ async function checkCompleteForm({ mainland, execute }) {
       return
     }
 
+    if (environmentCode === 'HK_PROD') return
+
     forcedBusinessFailure = 'save-config'
     const saveConfigAssertions = []
     await assert.rejects(runWithAssertionRecorder(
@@ -1572,9 +1648,10 @@ async function checkCompleteForm({ mainland, execute }) {
   }
 }
 
-for (const { mainland, execute, name } of [
-  { mainland: false, execute: run, name: 'creates, configures, uploads, saves, and publishes the complete three-page form' },
-  { mainland: true, execute: runMainland, name: 'mainland: confirms collection onboarding and publishes without a global collection settings menu' },
+for (const { mainland, environmentCode, execute, name } of [
+  { mainland: false, environmentCode: 'TEST', execute: run, name: 'creates, configures, uploads, saves, and publishes the complete three-page form' },
+  { mainland: true, environmentCode: 'CN_PROD', execute: runMainland, name: 'mainland: confirms collection onboarding and publishes without a global collection settings menu' },
+  { mainland: false, environmentCode: 'HK_PROD', execute: run, name: 'Hong Kong: publishes the complete form without an SMS balance control or request' },
 ]) {
-  test(name, () => checkCompleteForm({ mainland, execute }))
+  test(name, () => checkCompleteForm({ mainland, environmentCode, execute }))
 }

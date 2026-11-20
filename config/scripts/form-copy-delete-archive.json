@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "revision": 1,
+  "revision": 2,
   "id": "form-copy-delete-archive",
   "name": "表单复制-删除归档",
-  "description": "以测试环境表单 lg2wd5 为默认源表单，检查已发布表单的归档/删除菜单；复制并发布第一份，再复制同名草稿并删除第二份，验证页面、业务接口和资源。",
+  "description": "以测试环境表单 lg2wd5 为默认源表单，检查已发布表单的归档/删除菜单；复制并发布第一份，再复制同名草稿并删除第二份，验证页面、业务接口和资源。 复制后核对结果展示/查询/二维码配置继承、名额重置及设计器和设置页回显。",
   "directory": "scripts",
   "entryFile": "form-copy-delete-archive.ui.spec.mjs",
   "timeoutMs": 600000,
@@ -47,5 +47,5 @@
     "P0"
   ],
   "createdAt": "2026-09-24T00:00:00.000Z",
-  "updatedAt": "2026-09-24T00:00:00.000Z"
+  "updatedAt": "2026-11-17T06:43:00.000Z"
 }

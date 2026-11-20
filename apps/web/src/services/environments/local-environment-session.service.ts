@@ -75,33 +75,7 @@ export class LocalEnvironmentSessionService implements EnvironmentSessionService
   }
 
   save(environment: TestEnvironment, draft: EnvironmentSessionDraft): EnvironmentSession {
-    let token = draft.token.trim()
-    let scheme = environment.auth.tokenTypeFallback.trim() || 'Bearer'
-    const header = /^([A-Za-z][A-Za-z0-9+.-]*)[ \t]+(\S+)$/.exec(token)
-    if (header) {
-      scheme = header[1]!
-      token = header[2]!
-    }
-    if (!token || /\s/.test(token) || !/^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme)) {
-      throw new Error('请粘贴 Token 值或完整的 Authorization 值，不要包含字段名、引号或换行')
-    }
-    if (/^["'{\[]/.test(token) || /^Authorization:/i.test(token)) {
-      throw new Error('请仅粘贴 Token 值，不要粘贴 JSON 或 Authorization 字段名')
-    }
-    const expiries = [jwtExpiry(token), draft.expiresAt].filter((value): value is number => value != null)
-    if (expiries.some((value) => !Number.isFinite(value))) throw new Error('失效时间无效')
-    const expiresAt = expiries.length ? Math.min(...expiries) : null
-    if (expiresAt !== null && expiresAt <= this.now()) throw new Error('登录态已过期，请重新登录后导入')
-    const session: EnvironmentSession = {
-      environmentId: environment.id,
-      siteUrl: normalizedUrl(environment.baseUrl),
-      apiUrl: normalizedUrl(environment.apiBaseUrl),
-      token,
-      scheme,
-      accountLabel: draft.accountLabel.trim(),
-      savedAt: new Date(this.now()).toISOString(),
-      expiresAt,
-    }
+    const session = prepareEnvironmentSession(environment, draft, this.now())
     try {
       this.storage.setItem(STORAGE_PREFIX + environment.id, JSON.stringify(session))
     } catch {
@@ -112,5 +86,37 @@ export class LocalEnvironmentSessionService implements EnvironmentSessionService
 
   clear(environmentId: string): void {
     this.storage.removeItem(STORAGE_PREFIX + environmentId)
+  }
+}
+
+export function prepareEnvironmentSession(
+  environment: TestEnvironment, draft: EnvironmentSessionDraft, now = Date.now(),
+): EnvironmentSession {
+  let token = draft.token.trim()
+  let scheme = environment.auth.tokenTypeFallback.trim() || 'Bearer'
+  const header = /^([A-Za-z][A-Za-z0-9+.-]*)[ \t]+(\S+)$/.exec(token)
+  if (header) {
+    scheme = header[1]!
+    token = header[2]!
+  }
+  if (!token || /\s/.test(token) || !/^[A-Za-z][A-Za-z0-9+.-]*$/.test(scheme)) {
+    throw new Error('请粘贴 Token 值或完整的 Authorization 值，不要包含字段名、引号或换行')
+  }
+  if (/^["'{\[]/.test(token) || /^Authorization:/i.test(token)) {
+    throw new Error('请仅粘贴 Token 值，不要粘贴 JSON 或 Authorization 字段名')
+  }
+  const expiries = [jwtExpiry(token), draft.expiresAt].filter((value): value is number => value != null)
+  if (expiries.some((value) => !Number.isFinite(value))) throw new Error('失效时间无效')
+  const expiresAt = expiries.length ? Math.min(...expiries) : null
+  if (expiresAt !== null && expiresAt <= now) throw new Error('登录态已过期，请重新登录后导入')
+  return {
+    environmentId: environment.id,
+    siteUrl: normalizedUrl(environment.baseUrl),
+    apiUrl: normalizedUrl(environment.apiBaseUrl),
+    token,
+    scheme,
+    accountLabel: draft.accountLabel.trim(),
+    savedAt: new Date(now).toISOString(),
+    expiresAt,
   }
 }

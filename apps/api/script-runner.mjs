@@ -1,4 +1,5 @@
 import { withEnvironmentTimeouts } from '../../scripts/support/environment-timeouts.mjs'
+import { withRequestRetry } from '../../scripts/support/business-request-retry.mjs'
 import { publicOriginForSite } from '../../shared/form-environment.mjs'
 import { randomUUID } from 'node:crypto'
 
@@ -354,7 +355,8 @@ function createAbortGate(signal, logger, secrets, terminalCause) {
     if (cause === 'timeout') logger('error', `执行超时：${reason}`)
     else if (cause === 'unhandled-rejection') {
       logger('error', `执行因未处理的异步错误终止：${reason}`)
-    } else logger('warning', `执行已取消：${reason}`)
+    } else if (cause === 'request-failure') logger('error', `执行失败：${reason}`)
+    else logger('warning', `执行已取消：${reason}`)
     rejectGate(abortError)
   }
 
@@ -836,7 +838,21 @@ export async function executeRegisteredScript(payload, {
       scriptRunPromise = Promise.resolve().then(() => runWithAssertionRecorder(
         context.scriptId,
         recordAssertion,
-        () => withEnvironmentTimeouts(context.environmentCode, () => scriptModule.run({
+        () => withRequestRetry({
+          apiBaseUrl: context.apiBaseUrl,
+          origins: firstPartyOrigins,
+          logger: (level, message) => logger(level, sanitizeErrorMessage(message, secrets)),
+          recordAttempt(response) {
+            const record = normalizeNetworkRecord(response, { kind: 'api', origins: firstPartyOrigins, secrets })
+            if (record) apiCapture.add(record)
+          },
+          signal: executionController.signal,
+          onFailure(error) {
+            if (terminalCause) return
+            terminalCause = 'request-failure'
+            executionController.abort(error)
+          },
+        }, () => withEnvironmentTimeouts(context.environmentCode, () => scriptModule.run({
           ...context,
           scriptName: config.name,
           artifactWriter,
@@ -844,7 +860,7 @@ export async function executeRegisteredScript(payload, {
           signal: executionController.signal,
           recordApiResponse,
           recordResourceResponse,
-        })),
+        }))),
       ))
       return waitWithAbort(scriptRunPromise, abortGate)
     }, {
@@ -927,6 +943,13 @@ export async function executeRegisteredScript(payload, {
         }
       }
       const artifactSealTimeoutMs = Math.max(0, Math.ceil(cleanupDeadline - performance.now()))
+      if (terminalCause === 'request-failure') {
+        return await finalizeResult({
+          ok: false,
+          status: 'failed',
+          error: sanitizeErrorMessage(executionController.signal.reason, secrets),
+        }, artifactSealTimeoutMs)
+      }
       if (terminalCause === 'timeout') {
         return await finalizeResult({
           ok: false,

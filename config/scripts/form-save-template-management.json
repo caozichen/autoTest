@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "revision": 1,
+  "revision": 2,
   "id": "form-save-template-management",
   "name": "表单存为模板-系统模板管理",
-  "description": "以测试环境表单 lg2wd5 为默认源表单，验证存为模板、类型和名称、备注、置底置顶及编辑改名；用该模板创建并发布表单问卷，最后删除本次创建的模板并确认已发布表单保留。",
+  "description": "以测试环境表单 lg2wd5 为默认源表单，验证存为模板、类型和名称、备注、置底置顶及编辑改名；用该模板创建并发布表单问卷，最后删除本次创建的模板并确认已发布表单保留。 模板及新表单回读增强设置继承，检查新表单名额初始化和 UI 回显。",
   "directory": "scripts",
   "entryFile": "form-save-template-management.ui.spec.mjs",
   "timeoutMs": 600000,
@@ -63,5 +63,5 @@
     "P0"
   ],
   "createdAt": "2026-09-24T00:00:00.000Z",
-  "updatedAt": "2026-09-24T00:00:00.000Z"
+  "updatedAt": "2026-11-17T06:43:00.000Z"
 }

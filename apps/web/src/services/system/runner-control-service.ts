@@ -17,4 +17,5 @@ export interface RunnerControlService {
   getResources(signal?: AbortSignal): Promise<RunnerResourceSnapshot>
   getStatus(signal?: AbortSignal): Promise<RunnerServiceState>
   start(): Promise<RunnerStartResult>
+  restart(): Promise<void>
 }

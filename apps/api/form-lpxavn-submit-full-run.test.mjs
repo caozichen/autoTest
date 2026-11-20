@@ -33,7 +33,7 @@ async function close(server) {
   })
 }
 
-async function runPublicSubmissionFixture(t, { withSettings = false, withQuota = false, acceptsSecondSubmission = false, environmentCode } = {}) {
+async function runPublicSubmissionFixture(t, { withSettings = false, withQuota = false, acceptsSecondSubmission = false, environmentCode, promotionMode = 'manual' } = {}) {
   const formId = 'full-run-form-id'
   const formCode = 'legacy-full-run-code'
   assert.notEqual(formId, formCode)
@@ -62,9 +62,11 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
     }
     const promotion = {
       enabled: 1,
-      button_text: '测试完成查看百度',
+      button_text: '查看本地测试页面',
       selected: 'href',
-      actions: [{ type: 'href', link: 'https://www.baidu.com' }],
+      immediate_redirect: promotionMode === 'immediate' ? 1 : 2,
+      auto_redirect: { enabled: promotionMode === 'timed' ? 1 : 2, seconds: 5 },
+      actions: [{ type: 'href', link: '' }],
     }
     fixture.data.form.common_config = { privacy_policy: agreement }
     fixture.data.form.notification_config = { customized_feedback: feedback, promotion_link: promotion }
@@ -88,6 +90,7 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
   const artifactRoot = await mkdtemp(join(tmpdir(), 'autotest-all-fields-full-run-'))
   const observedRequests = []
   const resultToken = 'b'.repeat(64)
+  const resultStatus = { submission_status: 'submitted_success', submission_status_title: '提交成功', submission_status_text: '已收到本次填报。' }
   const resultEndpoint = `/f/form/${formId}/submission/full-run-submission-001?with_answer=0`
   const resultLoader = `
     const resultKey = 'form-result-token:' + encodeURIComponent(${JSON.stringify(formId)}) + ':full-run-submission-001'
@@ -95,6 +98,8 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
     const resultBody = await fetch(${JSON.stringify(resultEndpoint)}, { headers: { 'X-Form-Result-Token': credential?.result_token || '' } }).then(r => r.json())
     document.querySelector('main').setAttribute('data-submit-success-screen', '')
     document.querySelector('main').setAttribute('data-submit-status', Number(resultBody.code) === 0 ? 'success' : 'error')
+    document.querySelector('h1').textContent = resultBody.data?.submission_status_title || ''
+    document.querySelector('h1 + p').textContent = resultBody.data?.submission_status_text || ''
   `
   let submittedPayload = null
   let siteBaseUrl = ''
@@ -140,7 +145,7 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
         if (documents === 1) html = html.replace('</body>', '<img src="/slow-initial.png"><script>fetch("/api/area/tree")</script></body>')
         html = html.replace("history.pushState({}, '', '/form/submission-result/')", `
           sessionStorage.setItem('form-result-token:' + encodeURIComponent(formId) + ':' + encodeURIComponent(submissionId), JSON.stringify({ result_token: body.data.result_token }))
-          location.assign('/form/submission-result/?form_id=' + formId + '&submission_id=' + submissionId)
+          location.assign(${promotionMode === 'immediate' ? "'/promotion-target'" : "'/form/submission-result/?form_id=' + formId + '&submission_id=' + submissionId"})
           return`)
         response.end(html)
         return
@@ -149,13 +154,21 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
         response.end(`<html><head><link rel="icon" href="data:,"></head><body>
           <form-submission-result form-id="${formId}" submission-id="full-run-submission-001"></form-submission-result>
-          <main><h1>提交成功</h1></main><img src="/slow-result.png"><script>(async () => { ${resultLoader} })()</script></body></html>`)
+          <main><h1></h1><p></p></main><img src="/slow-result.png"><script>(async () => {
+            ${resultLoader}
+            ${promotionMode === 'timed' ? "setTimeout(() => location.assign('/promotion-target'), 5000)" : ''}
+          })()</script></body></html>`)
+        return
+      }
+      if (request.method === 'GET' && requestUrl.pathname === '/promotion-target') {
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        response.end('<html><head><link rel="icon" href="data:,"></head><body>推广目标</body></html>')
         return
       }
       if (request.method === 'GET' && requestUrl.pathname === `/f/form/${formId}/submission/full-run-submission-001`) {
         response.writeHead(200, { 'Content-Type': 'application/json' })
         const valid = request.headers['x-form-result-token'] === resultToken
-        response.end(JSON.stringify(valid ? { code: 0, data: { submission: { id: 'full-run-submission-001', form_id: formId, revision_no: 1 }, participants: [] } }
+        response.end(JSON.stringify(valid ? { code: 0, data: { ...resultStatus, submission: { id: 'full-run-submission-001', form_id: formId, revision_no: 1 }, participants: [] } }
           : { code: 403, message: 'invalid credential' }))
         return
       }
@@ -197,7 +210,7 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
         response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
         response.end(JSON.stringify(withQuota && submittedPayloads.length === 2 && !acceptsSecondSubmission
           ? { code: 800003, message: quota.message, data: null }
-          : { code: 0, data: { submission_id: 'full-run-submission-001', result_token: resultToken } }))
+          : { code: 0, data: { ...resultStatus, submission_id: 'full-run-submission-001', result_token: resultToken } }))
         return
       }
       if (request.method === 'GET' && requestUrl.pathname === '/quota-error.png') {
@@ -223,6 +236,10 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
     }
   })
   siteBaseUrl = await listen(server)
+  if (withSettings) {
+    fixture.data.form.notification_config.promotion_link.actions[0].link = `${siteBaseUrl}/promotion-target`
+    linkedContract.settings.promotion.link = `${siteBaseUrl}/promotion-target`
+  }
   t.after(async () => {
     await close(server)
     await rm(artifactRoot, { recursive: true, force: true })
@@ -302,8 +319,10 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
   ))
   assert.equal(validationRequests.length, withQuota ? 6 : 3)
   assert.equal(submissionRequests.length, withQuota ? 2 : 1)
-  assert.equal(observedRequests.filter(({ method, path }) => method === 'GET' && path === resultEndpoint).length, 2)
-  assert.equal(resultImagesFinished, 2, 'both result documents must finish their images before reload or cleanup')
+  const expectedResultReads = promotionMode === 'immediate' ? 0 : promotionMode === 'timed' ? 1 : 2
+  assert.equal(observedRequests.filter(({ method, path }) => method === 'GET' && path === resultEndpoint).length, expectedResultReads)
+  assert.equal(resultImagesFinished, expectedResultReads, 'result documents must finish their images before leaving')
+  assert.equal(observedRequests.filter(({ path }) => path === '/promotion-target').length, promotionMode === 'manual' ? 0 : 1)
   const capturedSubmission = result.apiResponses.find(entry => entry.method === 'POST' && new URL(entry.url).pathname === `/f/form/${formId}/submission`)
   assert.equal(capturedSubmission.responseBody.code, 0)
   assert.notEqual(capturedSubmission.incomplete, true, 'a full document navigation must not discard the captured POST body')
@@ -365,6 +384,12 @@ test('mainland public submission passes four document types through both quota a
 test('public submission remains compatible with a passive agreement, rich feedback, promotion and additive settings contract', async (t) => {
   await runPublicSubmissionFixture(t, { withSettings: true })
 })
+
+for (const promotionMode of ['immediate', 'timed']) {
+  test(`registered public submission follows the ${promotionMode} promotion to its local target`, async (t) => {
+    await runPublicSubmissionFixture(t, { withSettings: true, promotionMode })
+  })
+}
 
 test('second complete public filling is blocked by saved quota while preserving the first successful record', async (t) => {
   await runPublicSubmissionFixture(t, { withSettings: true, withQuota: true })

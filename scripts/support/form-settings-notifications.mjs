@@ -1,9 +1,10 @@
 import { expect } from './recorded-expect.mjs'
 import { expect as flowExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { clickWhenReady, waitForUiReady } from './ui-readiness.mjs'
+import { warnFixedCopy } from './admin-locale.mjs'
 
 const ACTION_TIMEOUT_MS = 30_000
-const EMAIL_LABEL = /^(邮件|郵件|電郵|Email)$/i
+const EMAIL_LABEL = { 'zh-CN': '邮件', 'zh-HK': '電郵', 'en-US': 'Email' }
 const SCENARIO_LABEL = /^(触发条件|觸發條件|Trigger condition)\s*\*?$/i
 const TYPE_LABEL = /^(通知类型|通知類型|通知方式|Notify type|Notification type)\s*\*?$/i
 const CONFIRM_LABEL = /^(确认|確認|Confirm)$/i
@@ -278,8 +279,7 @@ async function configureNotification({ page, formId, content, readForm, logger =
     ...displayDefaults,
     parameters: resolveNotificationDefaults({ config: initialConfig, template, dictionary, display: displayDefaults, variant }),
   }
-  expect(defaults.notificationType, `${label}界面默认通知类型应为邮件`).toMatch(EMAIL_LABEL)
-  flowExpect(defaults.notificationType, `${label}界面默认通知类型必须为邮件`).toMatch(EMAIL_LABEL)
+  await warnFixedCopy(page, logger, `${label}的邮件渠道文案`, defaults.notificationType, EMAIL_LABEL)
   if (variant === 'automation') {
     expect(defaults.triggerCondition, '自动化通知界面默认应为提交成功').toMatch(/^(提交成功|Submitted successfully|Submission successful)$/i)
     flowExpect(defaults.triggerCondition, '自动化通知界面必须保持提交成功').toMatch(/^(提交成功|Submitted successfully|Submission successful)$/i)

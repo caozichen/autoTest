@@ -48,6 +48,18 @@ describe('LocalRunnerControlService', () => {
     await expect(service.start()).rejects.toThrow('启动超时')
   })
 
+  it('uses the restart action and surfaces refusals from the supervisor', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: true, status: 'restarted', pid: 123 }))
+      .mockResolvedValueOnce(Response.json({ ok: false, error: '存在活动任务，无法重启' }, { status: 409 }))
+    const service = new LocalRunnerControlService(fetcher)
+    await service.restart()
+    expect(fetcher).toHaveBeenCalledWith('http://127.0.0.1:4311/runner/restart', {
+      method: 'POST', headers: { Accept: 'application/json', 'X-Autotest-Control': 'restart-runner' },
+    })
+    await expect(service.restart()).rejects.toThrow('存在活动任务，无法重启')
+  })
+
   it('replaces a network error with an actionable supervisor message', async () => {
     const service = new LocalRunnerControlService(
       vi.fn(async () => { throw new TypeError('Failed to fetch') }) as typeof fetch,

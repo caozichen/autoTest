@@ -10,7 +10,7 @@ import {
   emailTestContent,
 } from '../../scripts/form-email-five-submit.ui.spec.mjs'
 import { createFormSettingsContent } from '../../scripts/support/form-settings-content.mjs'
-import { assertSubmissionPeriod, resolveSubmissionPeriod } from '../../scripts/support/form-submission-period.mjs'
+import { assertSubmissionPeriod, createPeriodRegression, resolveSubmissionPeriod } from '../../scripts/support/form-submission-period.mjs'
 import { resolveScriptEntryUrl, validateScriptConfig } from './script-config-repository.mjs'
 
 const fieldKeys = { username: 'username_1', mobile: 'mobile_1', email: 'email_1' }
@@ -107,4 +107,18 @@ test('period readback rejects settings or list timestamps that did not persist',
   assert.doesNotThrow(() => assertSubmissionPeriod(form, period, '测试'))
   assert.throws(() => assertSubmissionPeriod({ ...form, end_time: null }, period, '测试'))
   assert.throws(() => assertSubmissionPeriod({ ...form, submit_config: { time_range_close_rule: { enabled: 2 } } }, period, '测试'))
+})
+
+test('time-limit scenarios straddle Shanghai New Year and reject formatting loss or swapped messages', () => {
+  const { tips, closed, upcoming } = createPeriodRegression('test123', Date.parse('2026-12-31T16:01:00Z'))
+  assert.equal(closed.endTime, '2026-12-30 23:59:59')
+  assert.equal(upcoming.startTime, '2027-01-03 00:00:00')
+  const rule = { enabled: 1, start_time: closed.startTime, end_time: closed.endTime,
+    not_open_message: '<p><strong>填报尚未开始</strong></p><p>开始后再来填写 · test123</p>',
+    already_closed_message: '<p><strong>填报已经结束</strong></p><p>感谢关注本次填报 · test123</p>' }
+  const check = override => assertSubmissionPeriod({ start_time: rule.start_time, end_time: rule.end_time,
+    submit_config: { time_range_close_rule: { ...rule, ...override } } }, { ...closed, tips }, '草稿')
+  assert.doesNotThrow(() => check({}))
+  assert.throws(() => check({ already_closed_message: tips.already_closed_message.text }))
+  assert.throws(() => check({ already_closed_message: rule.not_open_message }))
 })

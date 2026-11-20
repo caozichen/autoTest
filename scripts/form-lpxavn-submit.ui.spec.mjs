@@ -1,4 +1,8 @@
+import { waitForPageResponsesBeforeNavigation } from './support/page-response-completion.mjs'
+import { choiceStock, assertStockChange, fillChoiceSupplements, assertSupplementPayload,
+  readPublicStock, inspectPublicEnhancements } from './support/form-public-enhancements.mjs'
 import { assertGreenContribution } from './support/form-green-contribution.mjs'
+import { expectedSubmissionScore, assertSubmissionScore } from './support/form-scoring.mjs'
 import { contactFieldIdentities } from './support/submission-detail-fields.mjs'
 // 本次新增提交一致性检查保持注释：
 // import { readCommittedSubmissionIds, assertSubmissionOutcomeConsistency } from './support/submission-outcome-consistency.mjs'
@@ -843,11 +847,13 @@ async function selectOption(page, trigger, optionName, label, logger = () => und
       await flowExpect(listbox, `“${label}”当前选项列表应打开`).toBeVisible({
         timeout: scaleTimeout(SELECT_VISIBILITY_TIMEOUT_MS),
       })
-      const option = listbox.getByRole('option', { name: optionPattern })
+      const option = listbox.getByRole('option', { name: optionPattern }).or(
+        listbox.getByRole('option').filter({ has: page.locator('.fb-runtime-select-option-label').filter({ hasText: optionPattern }) }))
       await flowExpect(option, `“${label}”应唯一提供“${expectedOptionLabel}”中的一个选项`).toHaveCount(1, {
         timeout: scaleTimeout(SELECT_VISIBILITY_TIMEOUT_MS),
       })
-      const selectedOptionName = (await option.innerText()).trim()
+      const optionLabel = option.locator('.fb-runtime-select-option-label')
+      const selectedOptionName = (await (await optionLabel.count() === 1 ? optionLabel : option).innerText()).trim()
       await option.scrollIntoViewIfNeeded({ timeout: scaleTimeout(SELECT_VISIBILITY_TIMEOUT_MS) })
       await flowExpect(option, `“${label}”选项“${selectedOptionName}”应可见`).toBeVisible({
         timeout: scaleTimeout(SELECT_VISIBILITY_TIMEOUT_MS),
@@ -1199,7 +1205,7 @@ async function assertVisibleSubmissionResult(
   const expectedFormId = typeof expectedFormIdOrOptions === 'string'
     ? expectedFormIdOrOptions
     : FORM_ID
-  const { timeout = scaleTimeout(NAVIGATION_TIMEOUT_MS), formPayload } = typeof expectedFormIdOrOptions === 'string'
+  const { timeout = scaleTimeout(NAVIGATION_TIMEOUT_MS), formPayload, statusData, expectedScore } = typeof expectedFormIdOrOptions === 'string'
     ? options
     : expectedFormIdOrOptions
   const result = page.locator(SUBMISSION_RESULT_SELECTOR)
@@ -1222,6 +1228,13 @@ async function assertVisibleSubmissionResult(
   await expect(screen, '提交结果必须显示唯一业务结果视图').toHaveCount(1, { timeout })
   await expect(screen, '提交结果必须是成功态，读取失败标题不得当作提交成功').toHaveAttribute('data-submit-status', 'success', { timeout })
   await flowExpect(screen, '提交结果读取失败时必须停止后续流程').toHaveAttribute('data-submit-status', 'success', { timeout })
+  if (statusData) {
+    await expect(screen.getByRole('heading', { level: 1 }), '结果页标题应与本次提交状态一致').toHaveText(statusData.submission_status_title)
+    await expect(screen.locator('h1 + p'), '结果页副标题应与本次提交状态一致').toHaveText(statusData.submission_status_text)
+  }
+  if (typeof expectedScore === 'string') {
+    await expect(screen.locator('[data-submission-score] > span').last(), '公开结果页应显示本份答卷的精确成绩').toHaveText(expectedScore)
+  }
   if (formPayload) await assertGreenContribution(page, formPayload)
   return result.getAttribute('submission-id')
 }
@@ -1237,7 +1250,14 @@ function waitForSubmissionResultRead(page, publicOrigin, formId) {
   }, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
 }
 
-async function assertSubmissionResultRead(response, { formId, submissionId, credential }) {
+function assertSuccessfulStatus(data) {
+  flowExpect(data?.submission_status, '普通表单提交业务状态必须为成功').toBe('submitted_success')
+  for (const key of ['submission_status_title', 'submission_status_text']) {
+    flowExpect(data?.[key], `提交结果 ${key} 必须包含实际文案`).toMatch(/\S/)
+  }
+}
+
+async function assertSubmissionResultRead(response, { formId, submissionId, credential, postData, expectedScore }) {
   const body = await response.json()
   flowExpect(response.ok(), '提交结果读取接口 HTTP 必须成功').toBe(true)
   flowExpect(Number(body?.code), '提交结果读取接口业务码必须为 0').toBe(0)
@@ -1246,7 +1266,27 @@ async function assertSubmissionResultRead(response, { formId, submissionId, cred
   // Never include credentials as assertion operands or ordinary run variables.
   flowExpect(Boolean(credential && response.request().headers()['x-form-result-token'] === credential), '结果读取必须使用本次提交签发的临时凭证').toBe(true)
   expect(Object.hasOwn(body.data, 'answers'), '普通结果页不得请求或返回完整答案').toBe(false)
+  assertSuccessfulStatus(body.data)
+  for (const key of ['submission_status', 'submission_status_title', 'submission_status_text']) {
+    flowExpect(body.data[key], `结果回读 ${key} 应与本次提交一致`).toBe(postData[key])
+  }
+  if (expectedScore !== undefined) assertSubmissionScore(body.data.submission, expectedScore, '结果回读')
   return body.data
+}
+
+export function promotionRedirect(form) {
+  const config = form?.notification_config?.promotion_link
+  if (Number(config?.enabled) !== 1) return null
+  const immediate = Number(config.immediate_redirect) === 1
+  const timed = Number(config.auto_redirect?.enabled) === 1
+  if (!immediate && !timed) return null
+  flowExpect(immediate && timed, '推广跳转的两种模式必须互斥').toBe(false)
+  const seconds = immediate ? 0 : config.auto_redirect.seconds
+  if (timed) flowExpect(Number.isInteger(seconds) && seconds >= 1 && seconds <= 10,
+    '推广跳转时间必须是 1 至 10 秒整数').toBe(true)
+  const url = config.actions?.find(action => action.type === (config.selected || 'href'))?.link
+  flowExpect(url, '自动推广应配置完整 HTTP(S) 地址').toMatch(/^https?:\/\//i)
+  return { url: new URL(url).href, seconds }
 }
 
 async function goToNextPage(page, publicOrigin, currentPage, logger, formId = FORM_ID, pageFieldKeys = PAGE_FIELD_KEYS) {
@@ -1442,7 +1482,8 @@ async function screenshotFailure(page, runId, artifactWriter) {
   return artifactWriter.captureScreenshot(
     page,
     `填写失败-${runId}.png`,
-    { fullPage: true },
+    { fullPage: true, mask: [page.locator('[data-submission-view-card] img'),
+      page.locator('[data-submission-view-card] a[download]')] },
   )
 }
 
@@ -1612,6 +1653,8 @@ export async function run({
           submissionQuota, `第 ${attempt} 次公开配置数量限制`)
       }
       const FIELD_KEYS = publishedContract.fieldKeys
+      const enhancements = linkedFormContract?.settings?.enhancements
+      const beforeStock = enhancements ? choiceStock(publishedConfigBody) : null
       const PAGE_FIELD_KEYS = publishedContract.pageFieldKeys
       const EXPECTED_FORM_TITLE = publishedContract.title
       await expect(page, '公开表单应保持在所选环境对应域名').toHaveURL(new RegExp(`^${publicOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`))
@@ -1644,7 +1687,7 @@ export async function run({
       })
       // Finish the old document's API bodies and images before intentionally
       // replacing it. A quick reload can otherwise strand Chrome network events.
-      const initialNetworkComplete = await networkObserver.waitForIdle({ timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal })
+      const initialNetworkComplete = await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger })
       flowExpect(initialNetworkComplete, '空表校验后，公开页接口或资源必须加载完成后才能重新加载及继续提报').toBe(true)
       logger('info', '公开页接口和资源已加载完成，准备重新加载以清除空表校验状态')
       setAttemptPhase('第 1 页重新加载')
@@ -1794,6 +1837,8 @@ export async function run({
       await expect(checkbox.locator('.fb-ui-checkbox-root[data-state="checked"]'), '多项选择选 2 项应达到合法最小边界').toHaveCount(2)
       await clickWhenReady(checkboxControls.nth(2))
       await expect(checkbox.locator('.fb-ui-checkbox-root[data-state="checked"]'), '多项选择选满 3 项应达到合法最大边界').toHaveCount(3)
+      const choiceSupplements = enhancements
+        ? await fillChoiceSupplements(page, enhancements, { prefix: `公开补充${data.runId}` }) : {}
 
       await assertRuleValidationBlocked(page, publicOrigin, {
         currentPage: 2,
@@ -1931,7 +1976,8 @@ export async function run({
       stopPreservingSubmission = await preserveMutationResponseBeforeNavigation(page, {
         origin: publicOrigin, path: `/f/form/${configuredFormId}/submission`,
       })
-      const resultReadPromise = isQuotaAttempt ? null
+      const redirect = promotionRedirect(publishedConfigBody.data.form)
+      const resultReadPromise = isQuotaAttempt || redirect?.seconds === 0 ? null
         : waitForSubmissionResultRead(page, publicOrigin, configuredFormId)
           .then(response => ({ response }), error => ({ error }))
       // 本次新增，保持注释；仅在无并发填写的隔离表单启用，后台 Token 仅用于后台回读。
@@ -1951,6 +1997,7 @@ export async function run({
       // assertSubmissionOutcomeConsistency({ beforeIds: beforeSubmissionIds,
       //   afterIds: afterSubmissionIds, submission })
       const requestPayload = parseSubmissionRequestPayload(submission.response.request())
+      if (enhancements) assertSupplementPayload(requestPayload.answers, choiceSupplements)
       assertSubmittedChannel(requestPayload, channel)
       const payloadAssertion = assertSubmissionPayload(requestPayload, data, publishedContract)
       const responseSubmissionId = String(
@@ -1961,6 +2008,8 @@ export async function run({
       )
       if (isQuotaAttempt) {
         assertSubmissionQuotaRejection(submission, submissionQuota)
+        if (enhancements) expect(await readPublicStock(page, configuredFormId),
+          '总名额拒绝不得误占任何选项余量').toEqual(beforeStock)
         const message = page.getByText(submissionQuota.message, { exact: true })
         await flowExpect(message, '第二次填写应显示保存的完整已满提示').toBeVisible()
         await expect(message, '页面已满提示应与配置及接口逐字一致').toHaveText(submissionQuota.message)
@@ -1968,7 +2017,7 @@ export async function run({
         await flowExpect(page.locator('[data-submit-status="success"]'), '满额拦截不得误显示提交成功态').toHaveCount(0)
         flowExpect(submissionRequestCount, '两次填写应且只能各发送一次最终提交，不得重试').toBe(2)
         flowExpect(authorizationLeaks, '满额验证的公开请求不得携带后台 Token').toEqual([])
-        flowExpect(await networkObserver.waitForIdle({ timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal }),
+        flowExpect(await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger }),
           '满额提示出现后接口正文和资源必须全部加载完成').toBe(true)
         const artifact = await artifactWriter.captureScreenshot(page, 'screenshots/submission-quota-blocked.png',
           { fullPage: true, animations: 'disabled' })
@@ -1984,34 +2033,48 @@ export async function run({
       flowExpect(responseSubmissionId, '最终提交必须返回本次提报 ID').toMatch(/\S+/)
       const resultCredential = submission.body?.data?.result_token
       flowExpect(/^[a-f0-9]{64}$/.test(String(resultCredential ?? '')), '最终提交必须签发有效的临时结果凭证').toBe(true)
-      const resultRead = await resultReadPromise
-      if (resultRead.error) throw resultRead.error
-      await assertSubmissionResultRead(resultRead.response, { formId: configuredFormId, submissionId: responseSubmissionId, credential: resultCredential })
+      const postData = submission.body.data
+      assertSuccessfulStatus(postData)
+      const expectedScore = expectedSubmissionScore(enhancements?.choices, requestPayload.answers)
+      if (expectedScore !== undefined) assertSubmissionScore(postData, expectedScore, '公开提交')
+      const submissionId = responseSubmissionId
+      const readOptions = { formId: configuredFormId, submissionId, credential: resultCredential, postData, expectedScore }
+      const resultOptions = { formPayload: publishedConfigBody, statusData: postData, expectedScore }
       setAttemptPhase('提交结果验证')
-      await expect(page, '提交后应进入普通表单结果页').toHaveURL(SUBMISSION_RESULT_URL_PATTERN, {
-        timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS),
-      })
-      const renderedSubmissionId = await assertVisibleSubmissionResult(page, configuredFormId, { formPayload: publishedConfigBody })
-      if (responseSubmissionId) {
-        expect(renderedSubmissionId, '结果页组件的提交 ID 应与提交接口响应一致').toBe(responseSubmissionId)
+      const resultRead = await resultReadPromise
+      if (resultRead?.error) throw resultRead.error
+      if (resultRead) {
+        await assertSubmissionResultRead(resultRead.response, readOptions)
+        await flowExpect(page, '提交后应进入普通表单结果页').toHaveURL(SUBMISSION_RESULT_URL_PATTERN)
+        const renderedSubmissionId = await assertVisibleSubmissionResult(page, configuredFormId, resultOptions)
+        expect(renderedSubmissionId, '结果页组件的提交 ID 应与提交接口响应一致').toBe(submissionId)
       }
-      const submissionId = responseSubmissionId || renderedSubmissionId || ''
-      const storedCredentialMatches = await page.evaluate(({ formId, submissionId, credential }) => {
-        const key = `form-result-token:${encodeURIComponent(formId)}:${encodeURIComponent(submissionId)}`
-        try { return JSON.parse(sessionStorage.getItem(key) ?? 'null')?.result_token === credential } catch { return false }
-      }, { formId: configuredFormId, submissionId, credential: resultCredential })
-      flowExpect(storedCredentialMatches, '提交结果凭证必须保存在当前会话以支持刷新').toBe(true)
-      flowExpect(new URL(page.url()).searchParams.has('result_token') || /result_token=/.test(new URL(page.url()).hash), '结果凭证应从地址栏清除').toBe(false)
-      flowExpect(await networkObserver.waitForIdle({ timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal }),
-        '结果页接口和资源必须加载完成后才能刷新').toBe(true)
-      const refreshedRead = await Promise.all([
-        waitForSubmissionResultRead(page, publicOrigin, configuredFormId),
-        page.reload({ waitUntil: 'domcontentloaded' }),
-      ])
-      await assertSubmissionResultRead(refreshedRead[0], { formId: configuredFormId, submissionId, credential: resultCredential })
-      expect(await assertVisibleSubmissionResult(page, configuredFormId, { formPayload: publishedConfigBody }), '刷新后必须保持同一提报并显示成功态').toBe(submissionId)
-      flowExpect(await networkObserver.waitForIdle({ timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal }),
-        '刷新后的结果页接口和资源必须加载完成后才能结束').toBe(true)
+      if (redirect) {
+        await flowExpect(page, '成功提交应在同一页面打开指定的推广地址').toHaveURL(redirect.url, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
+      } else {
+        if (enhancements) {
+          assertStockChange(beforeStock, await readPublicStock(page, configuredFormId), requestPayload.answers, '公开成功提交')
+          await inspectPublicEnhancements({ page, browser, formId: configuredFormId, submissionId,
+            submissionBody: submission.body, resultResponse: resultRead.response, enhancements, data,
+            supplements: choiceSupplements, artifactWriter, networkObserver, signal, logger, ignoreHTTPSErrors })
+        }
+        const storedCredentialMatches = await page.evaluate(({ formId, submissionId, credential }) => {
+          const key = `form-result-token:${encodeURIComponent(formId)}:${encodeURIComponent(submissionId)}`
+          try { return JSON.parse(sessionStorage.getItem(key) ?? 'null')?.result_token === credential } catch { return false }
+        }, { formId: configuredFormId, submissionId, credential: resultCredential })
+        flowExpect(storedCredentialMatches, '提交结果凭证必须保存在当前会话以支持刷新').toBe(true)
+        flowExpect(new URL(page.url()).searchParams.has('result_token') || /result_token=/.test(new URL(page.url()).hash), '结果凭证应从地址栏清除').toBe(false)
+        flowExpect(await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger }),
+          '结果页接口和资源必须加载完成后才能刷新').toBe(true)
+        const refreshedRead = await Promise.all([
+          waitForSubmissionResultRead(page, publicOrigin, configuredFormId),
+          page.reload({ waitUntil: 'domcontentloaded' }),
+        ])
+        await assertSubmissionResultRead(refreshedRead[0], readOptions)
+        expect(await assertVisibleSubmissionResult(page, configuredFormId, resultOptions), '刷新后必须保持同一提报并显示成功态').toBe(submissionId)
+        flowExpect(await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger }),
+          '刷新后的结果页接口和资源必须加载完成后才能结束').toBe(true)
+      }
       expect(authorizationLeaks, '公开表单域名的所有请求都不应携带后台环境 Token').toEqual([])
       expect(publicRequestCount, '应观察到公开表单域名的业务请求').toBeGreaterThan(0)
       expect(submissionRequestCount, '首次填写的必填失败不应误提交，只应产生一次成功提交请求').toBe(1)
@@ -2035,7 +2098,10 @@ export async function run({
         formUrl,
         title: EXPECTED_FORM_TITLE,
         submissionId,
-        submissionAssertions: createSubmissionAssertions(EXPECTED_FORM_TITLE, data, FIELD_KEYS),
+        submissionAssertions: { ...createSubmissionAssertions(EXPECTED_FORM_TITLE, data, FIELD_KEYS),
+          ...(expectedScore !== undefined ? { totalScore: expectedScore } : {}),
+          ...(enhancements ? { choiceSupplements: Object.fromEntries(Object.keys(choiceSupplements)
+            .map(key => [key, { ...requestPayload.answers[key].supplements }])) } : {}) },
         status: 'submitted',
         browser: 'chrome',
         headless: true,
@@ -2103,6 +2169,8 @@ export {
   assertSubmissionPayload,
   assertVisibleSubmissionResult,
   assertSubmissionResultRead,
+  assertSuccessfulStatus,
+  waitForSubmissionResultRead,
   buildFormUrl,
   createSubmissionAssertions,
   createTestData,

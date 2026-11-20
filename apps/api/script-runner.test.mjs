@@ -11,6 +11,7 @@ import {
   validateRunRequest,
 } from './script-runner.mjs'
 import { expect as recordedExpect } from '../../scripts/support/recorded-expect.mjs'
+import { currentRequestRetry } from '../../scripts/support/business-request-retry.mjs'
 
 function validRunPayload(scriptId = 'form-all-fields-publish') {
   return {
@@ -23,6 +24,50 @@ function validRunPayload(scriptId = 'form-all-fields-publish') {
     },
   }
 }
+
+test('tracks retry warnings, failure and cancellation independently per execution', async t => {
+  const config = registeredConfig({ timeoutMs: 25_000 })
+  const scriptsDirectory = await temporaryScriptsDirectory(t)
+  async function run(statuses, cancel) {
+    const calls = [performance.now()]
+    const controller = new AbortController()
+    const result = await executeRegisteredScript(validRunPayload(config.id), {
+      scriptsDirectory,
+      signal: controller.signal,
+      onLog(log) {
+        if (cancel && log.level === 'warning') controller.abort(new Error('测试取消'))
+      },
+      scriptConfigRepository: { get: async () => config },
+      loadScript: async () => ({
+        async run() {
+          const response = await currentRequestRetry().retry({
+            url: 'https://example.test/api/list', method: 'GET', status: 502,
+            sendAgain: async () => {
+              calls.push(performance.now())
+              const status = statuses.shift()
+              return { status: () => status, dispose: async () => {} }
+            },
+          })
+          return { status: response.status() }
+        },
+      }),
+    })
+    return { result, calls }
+  }
+  const [recovered, exhausted, cancelled] = await Promise.all([run([200]), run([503, 500]), run([], true)])
+  assert.equal(recovered.result.status, 'passed')
+  assert.equal(recovered.result.networkSummary.api.warnings, 1)
+  assert.equal(recovered.result.logs.filter(log => log.level === 'warning' && log.message.includes('可能存在网络波动问题')).length, 1)
+  assert.equal(exhausted.result.status, 'failed')
+  assert.match(exhausted.result.error, /502、503、500/)
+  assert.equal(exhausted.result.networkSummary.api.warnings, 2)
+  assert.equal(exhausted.result.networkSummary.api.failed, 1)
+  assert.equal(cancelled.result.status, 'interrupted')
+  assert.deepEqual([recovered.calls.length, exhausted.calls.length, cancelled.calls.length], [2, 3, 1])
+  for (const { calls } of [recovered, exhausted]) {
+    for (let i = 1; i < calls.length; i++) assert.ok(calls[i] - calls[i - 1] >= 4990)
+  }
+})
 
 function registeredConfig({
   id = 'custom-runner-script',

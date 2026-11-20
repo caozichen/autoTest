@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "revision": 4,
+  "revision": 5,
   "id": "form-all-fields-submit",
   "name": "检查并编辑提报信息",
-  "description": "打开已有提报详情，点击编辑并等待题目与原答案加载完成，保留答案提交一次更新；校验提报 ID 不变、没有新增请求，并刷新核对详情回显。",
+  "description": "打开已有提报详情，点击编辑并等待题目与原答案加载完成，保留答案提交一次更新；校验提报 ID 不变、没有新增请求，并刷新核对详情回显。 前序提供补充文字断言时，通过 UI 修改补充文字并验证其他答案和选项余量保持。",
   "directory": "scripts",
   "entryFile": "form-all-fields-submit.ui.spec.mjs",
   "timeoutMs": 300000,
@@ -46,5 +46,5 @@
     "P0"
   ],
   "createdAt": "2026-08-31T08:00:00.000Z",
-  "updatedAt": "2026-09-11T10:03:33.290Z"
+  "updatedAt": "2026-11-17T06:43:00.000Z"
 }

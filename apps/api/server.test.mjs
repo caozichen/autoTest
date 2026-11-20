@@ -84,6 +84,7 @@ async function startTestServer(t, {
   const address = server.address()
   return {
     ...controlled,
+    server,
     baseUrl: `http://127.0.0.1:${address.port}`,
   }
 }
@@ -214,6 +215,28 @@ async function waitForRun(baseUrl, runId) {
   }
   throw new Error(`运行任务 ${runId} 未进入 Runner`)
 }
+
+test('runner restart waits for an active script to finish', async t => {
+  const { promise, resolve } = Promise.withResolvers()
+  const { baseUrl, server } = await startTestServer(t, {
+    controlled: { executeScript: () => promise },
+  })
+  const runId = 'run-before-restart'
+  const running = fetch(`${baseUrl}/runs`, {
+    method: 'POST', body: JSON.stringify(runPayload(runId)),
+  })
+  await waitForRun(baseUrl, runId)
+  try {
+    assert.equal(server.closeForRestart(), false)
+    assert.equal((await fetch(`${baseUrl}/health`)).status, 200)
+  } finally {
+    resolve({ ok: true, logs: [], durationMs: 1 })
+  }
+  assert.equal((await running).status, 200)
+  const closed = once(server, 'close')
+  assert.equal(server.closeForRestart(), true)
+  await closed
+})
 
 test('force stops one run by exact runId and retains an interrupted snapshot', async (t) => {
   const { baseUrl, signals } = await startTestServer(t)

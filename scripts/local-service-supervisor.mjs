@@ -10,7 +10,6 @@ const SUPERVISOR_ORIGIN = `http://${SUPERVISOR_HOST}:${SUPERVISOR_PORT}`
 const WEB_URL = `${WEB_ORIGIN}/`
 const RUNNER_HEALTH_URL = 'http://127.0.0.1:4310/health'
 const CONTROL_HEADER = 'x-autotest-control'
-const CONTROL_HEADER_VALUE = 'start-runner'
 const ALLOWED_ORIGINS = new Set(WEB_ORIGINS)
 const SCRIPT_DIRECTORY = dirname(fileURLToPath(import.meta.url))
 const WORKSPACE_DIRECTORY = resolve(SCRIPT_DIRECTORY, '..')
@@ -26,34 +25,71 @@ export function createServiceStarter({
   name,
   isHealthy,
   startProcess,
+  stopForRestart,
   waitForDelay = wait,
   pollIntervalMs = 100,
   pollAttempts = 50,
 }) {
-  let pendingStart = null
+  let pending = null
 
-  async function startService() {
-    if (await isHealthy()) return { status: 'already-running' }
+  async function run(action) {
+    if (action === 'restart') {
+      await stopForRestart()
+    } else if (await isHealthy()) {
+      return { status: 'already-running' }
+    }
 
     const pid = startProcess()
     for (let attempt = 0; attempt < pollAttempts; attempt += 1) {
-      if (await isHealthy()) return { status: 'started', ...(pid ? { pid } : {}) }
+      if (await isHealthy()) return { status: action === 'restart' ? 'restarted' : 'started', ...(pid ? { pid } : {}) }
       if (attempt < pollAttempts - 1) await waitForDelay(pollIntervalMs)
     }
     throw new Error(`${name} 启动命令已执行，但健康检查未在 5 秒内通过`)
   }
 
-  return {
-    async start() {
-      if (pendingStart) return pendingStart
-      pendingStart = startService()
-      try {
-        return await pendingStart
-      } finally {
-        pendingStart = null
-      }
-    },
+  async function request(action) {
+    if (pending) {
+      if (pending.action === action) return pending.result
+      throw Object.assign(new Error(`${name} 正在启动或重新运行，请稍后再试`), { statusCode: 409 })
+    }
+    pending = { action, result: run(action) }
+    try {
+      return await pending.result
+    } finally {
+      pending = null
+    }
   }
+  return {
+    start: () => request('start'),
+    ...(stopForRestart ? { restart: () => request('restart') } : {}),
+  }
+}
+
+export async function requestRunnerExit(child) {
+  if (!child?.connected) {
+    throw Object.assign(new Error('当前 Runner 未由本地 Supervisor 托管，请在原启动位置重启'), { statusCode: 409 })
+  }
+  await new Promise((resolveExit, reject) => {
+    function finish(error) {
+      clearTimeout(timer)
+      child.off('message', onMessage)
+      child.off('exit', onExit)
+      if (error) reject(error)
+      else resolveExit()
+    }
+    function onMessage(message) {
+      if (message?.type === 'restart-refused') {
+        finish(Object.assign(new Error(message.error || 'Runner 正在执行任务，请稍后重新运行'), { statusCode: 409 }))
+      }
+    }
+    function onExit(code) {
+      finish(code === 0 ? null : new Error('Runner 在重新运行前异常退出，请重新启动'))
+    }
+    const timer = setTimeout(() => finish(new Error('等待 Runner 退出超时，请检查服务状态')), 5_000)
+    child.on('message', onMessage)
+    child.once('exit', onExit)
+    child.send({ type: 'restart-if-idle' }, error => { if (error) finish(error) })
+  })
 }
 
 async function isHealthy(url, timeoutMs = 1_000) {
@@ -133,13 +169,15 @@ export function startSupervisor() {
   const runnerStarter = createServiceStarter({
     name: 'Runner',
     isHealthy: () => isHealthy(RUNNER_HEALTH_URL),
+    stopForRestart: () => requestRunnerExit(managedRunner),
     startProcess: () => {
-      if (managedRunner?.exitCode === null) managedRunner.kill()
+      if (stopping) throw new Error('Supervisor 正在退出')
+      if (managedRunner?.exitCode === null && managedRunner.signalCode === null) return managedRunner.pid
       // watch 会因执行脚本的文件变化向 Runner 发 SIGTERM，关闭运行中的 Chrome。
       const child = spawn(process.execPath, ['server.mjs'], {
         cwd: API_DIRECTORY,
         env: process.env,
-        stdio: 'inherit',
+        stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
       })
       managedRunner = child
       return trackProcess('Runner', child, () => {
@@ -177,14 +215,15 @@ export function startSupervisor() {
       sendJson(request, response, 200, { ok: true, service: 'autotest-local-supervisor' })
       return
     }
-    if (request.method === 'POST' && pathname === '/runner/start') {
-      if (request.headers[CONTROL_HEADER] !== CONTROL_HEADER_VALUE) {
-        sendJson(request, response, 403, { ok: false, error: 'Runner 启动请求未通过本地安全校验' })
+    if (request.method === 'POST' && (pathname === '/runner/start' || pathname === '/runner/restart')) {
+      const action = pathname === '/runner/start' ? 'start' : 'restart'
+      if (request.headers[CONTROL_HEADER] !== `${action}-runner`) {
+        sendJson(request, response, 403, { ok: false, error: 'Runner 控制请求未通过本地安全校验' })
         return
       }
-      void runnerStarter.start()
+      void runnerStarter[action]()
         .then((result) => sendJson(request, response, 200, { ok: true, ...result }))
-        .catch((error) => sendJson(request, response, 503, {
+        .catch((error) => sendJson(request, response, error.statusCode ?? 503, {
           ok: false,
           error: error instanceof Error ? error.message : 'Runner 启动失败',
         }))

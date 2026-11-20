@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
-import { detailFieldRows, parseFieldIdentities } from '../../scripts/support/submission-detail-fields.mjs'
+import { assertDetailChoiceSupplements, detailFieldRows, parseFieldIdentities } from '../../scripts/support/submission-detail-fields.mjs'
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
 import { assertReplyValue } from '../../scripts/form-submission-reply-create.ui.spec.mjs'
 import { detailNameValues, parseSubmissionAssertions as parseList } from '../../scripts/form-submission-list-check.ui.spec.mjs'
@@ -13,6 +13,24 @@ const fieldIdentities = {
   '姓名[2]': { itemKey: 'group_name', groupCode: 'target_group', groupIndex: 3 },
 }
 const row = (name, value, group = '', index = 1) => `<div class="reply-kv__row" ${group ? `data-group-code="${group}" data-group-index="${index}"` : ''}><span class="reply-kv__label">${group ? `同名题组 / 第 ${index} 组 / ` : ''}${name}</span><div class="reply-kv__value">${value}</div></div>`
+
+test('detail supplements must match both the question and the selected option', async t => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const choices = [{ value: 'a', name: '选项1' }, { value: 'b', name: '选项10' }]
+  const items = [{ item_key: 'question', label: '多项选择', option: { choices } }]
+  const expected = { question: { a: '说明甲', b: '说明乙' } }
+  const option = (label, text) => `<div class="reply-kv__choice"><div>${label}</div><div class="reply-kv__supplement"><span class="reply-kv__supplement-text">${text}</span></div></div>`
+  const correct = option('选项10', '说明乙') + option('选项1', '说明甲')
+  const check = async (target, other = '') => {
+    await page.setContent(`<section class="reply-section--response">${row('多项选择', target)}${row('另一题', other)}</section>`)
+    await assertDetailChoiceSupplements(page, items, expected)
+  }
+  await check(correct)
+  await assert.rejects(check(option('选项1', '说明乙') + option('选项10', '说明甲')), /对应的完整补充说明/)
+  await assert.rejects(check(option('选项1', '说明甲'), correct), /选项10.*应可见/)
+})
 
 test('linked consumers validate and retain stable field identities while accepting legacy fields', () => {
   const input = JSON.stringify({ fields, fieldIdentities })

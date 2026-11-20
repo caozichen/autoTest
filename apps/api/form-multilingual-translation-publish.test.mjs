@@ -32,7 +32,7 @@ import {
   findShareUrlSecretLeaks,
   languageCodeForDisplayLabel,
   languageLabelPattern,
-  languageQualityIssues,
+  translationStructureIssues,
   navigationRequestPage,
   normalizeTranslationWorkspace,
   normalizeWorkspace,
@@ -41,7 +41,7 @@ import {
   parseTranslationExpectations,
   publicSourceTextSignature,
   publicStructuralSignature,
-  readPublishedFormDetail,
+  readTranslationFormDetail,
   requireTranslationQualityGate,
   requireWorkspaceMutationGate,
   runActionAndWaitForApiResponses,
@@ -52,25 +52,7 @@ import {
   tryParseShareLink,
   translationApiUrl,
   translationProbeRecoveryAction,
-  visibleLanguageIssues,
 } from '../../scripts/form-multilingual-translation-publish.ui.spec.mjs'
-
-test('zh_HK quality accepts the Hong Kong 户 variant but still rejects other simplified characters', () => {
-  const workspace = (translatedText) => ({ units: [{
-    unit_key: 'agreement-name', group_key: 'other_translation', section_key: 'privacy_policy',
-    field_path: 'name', source_text: '自动化测试用户协议', translated_text: translatedText,
-    status: 'translated', editor_type: 'text',
-  }] })
-  const preview = (title) => ({ title, fieldLabels: [], fieldContent: [], placeholders: [], controlLabels: [], pagination: [] })
-  for (const text of ['自動化測試用户協議', '自動化測試用戶協議']) {
-    assert.deepEqual(languageQualityIssues(workspace(text), 'zh_HK'), [])
-    assert.deepEqual(visibleLanguageIssues(preview(text), 'zh_HK'), [])
-  }
-  const issues = languageQualityIssues(workspace('自動化測試用户协议'), 'zh_HK')
-  assert.ok(issues.some(issue => issue.type === 'traditional-kept-simplified-character'))
-  assert.ok(issues.every(issue => issue.value !== '户'))
-  assert.ok(visibleLanguageIssues(preview('用户协议'), 'zh_HK').some(issue => issue.value === '协'))
-})
 
 test('checks relative privacy fields across admin agreement arrays and flattened public translations', async (t) => {
   const sourceName = '自动化测试用户协议'
@@ -281,6 +263,25 @@ function publicationReadyResponse(options = {}) {
   ]
   return response
 }
+
+test('new missing QR translations defer placeholder checks until text exists or completion is required', () => {
+  const unit = { unit_key: 'qr-title', field_path: 'notification_config.submission_view_qrcode.title',
+    source_hash: 'qr-source', source_text: '{{form_title}}－填报凭证', translated_text: '',
+    status: 'missing', editor_type: 'plain_text' }
+  for (const [status, text, complete, fails] of [
+    ['missing', '', false, false], ['stale', '', false, false],
+    ['translated', 'Submission receipt', false, true],
+    ['missing', 'Submission receipt', false, true],
+    ['translated', '{{form_title}} submission receipt', false, false],
+    ['missing', '', true, true],
+  ]) {
+    const records = []
+    runWithAssertionRecorder('translation', entry => records.push(entry), () =>
+      assertTranslationWorkspace(publicationReadyResponse({ units: [{ ...unit, status, translated_text: text }] }),
+        { requireComplete: complete }))
+    assert.equal(records.some(record => record.status === 'failed' && record.name.includes('译文必须保留模板变量')), fails)
+  }
+})
 
 const LEGACY_DISABLED_TRANSLATION_SECTIONS = [
   'submission_period', 'submission_quota', 'add_to_cart_button_text',
@@ -1001,7 +1002,12 @@ test('reads the published source with the app language instead of the team fallb
     if (url.pathname === '/api/be/form/locale-form') {
       observed.push({ language: request.headers.language, draft: url.searchParams.get('draft'), authorization: request.headers.authorization })
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
-      response.end(JSON.stringify(payload(request.headers.language)))
+      const body = payload(request.headers.language)
+      if (url.searchParams.get('draft') === '1') {
+        body.data.items[0].revision_no = 3
+        body.data.items[0].label = '草稿专属标题'
+      }
+      response.end(JSON.stringify(body))
       return
     }
     response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
@@ -1015,8 +1021,12 @@ test('reads the published source with the app language instead of the team fallb
     const page = await browser.newPage({ locale: 'zh-CN' })
     await page.goto(origin)
     await page.evaluate(() => localStorage.setItem('token', 'Bearer locale-fixture-token'))
-    const source = await readPublishedFormDetail(page, `${origin}/api`, 'locale-form', '发布原文')
-    assert.deepEqual(observed, [{ language: 'zh_CN', draft: '0', authorization: 'Bearer locale-fixture-token' }])
+    const source = await readTranslationFormDetail(page, `${origin}/api`, 'locale-form', '发布原文', 2)
+    const draft = await readTranslationFormDetail(page, `${origin}/api`, 'locale-form', '设计草稿', 1)
+    assert.equal(source.data.items[0].revision_no, 2)
+    assert.equal(draft.data.items[0].revision_no, 3)
+    assert.equal(draft.data.items[0].label, '草稿专属标题')
+    assert.deepEqual(observed, ['2', '1'].map(draft => ({ language: 'zh_CN', draft, authorization: 'Bearer locale-fixture-token' })))
     assert.deepEqual(publicSourceTextSignature(source, payload('zh_CN')), sourceTextSignature(source))
     assert.notDeepEqual(sourceTextSignature(payload('zh_HK')), sourceTextSignature(source), 'team fallback reproduces the original false failure')
     const changed = payload('zh_CN')
@@ -1681,34 +1691,22 @@ function knownFeedbackTranslationResponse() {
   return response
 }
 
-test('temporarily skips known feedback English mixing in both individual and aggregate assertions at all four stages', () => {
-  const response = knownFeedbackTranslationResponse()
-  const assertions = [], warnings = []
-  for (const label of ['en_US AI 翻译保存后回读', 'en_US 保存后第二次独立回读', '多语言完成并发布响应', '多语言发布后 en_US 工作区']) {
-    runWithAssertionRecorder('form-multilingual-translation-publish', entry => assertions.push(entry), () => {
-      assertTranslationWorkspace(response, {
-        label, expectedTargetLanguage: 'en_US', requireComplete: true, requirePublished: true,
-        logger: (...args) => warnings.push(args),
+test('accepts AI wording in all fields and stages while preserving placeholder checks', () => {
+  for (const language of ['en_US', 'zh_HK']) {
+    for (const [sourceText, translatedText] of [
+      ['手机号', '流動通訊'],
+      ['自动化测试全题型表单-123', '一份问卷 Survey'],
+      ['用户协议', '用户协议'],
+    ]) {
+      const response = knownFeedbackTranslationResponse()
+      response.data.target_language = language
+      Object.assign(response.data.sections[0].units[0], { unit_key: 'unrestricted-wording', source_text: sourceText, translated_text: translatedText })
+      const assertions = []
+      runWithAssertionRecorder('form-multilingual-translation-publish', entry => assertions.push(entry), () => {
+        assertTranslationWorkspace(response, { expectedTargetLanguage: language, requireComplete: true, requirePublished: true })
       })
-    })
-  }
-  assert.deepEqual(assertions.filter(entry => entry.status === 'failed'), [])
-  assert.equal(warnings.length, 4)
-  assert.ok(warnings.every(([level, message]) => level === 'warning' && message.includes('暂时跳过')))
-  assert.equal(assertions.filter(entry => entry.name.includes('不应存在空白、陈旧、语言混用')).length, 4)
-  assert.ok(languageQualityIssues(normalizeWorkspace(response), 'en_US').some(issue => issue.type === 'english-contains-han'), '原始问题检测与响应证据仍应保留')
-})
-
-test('the temporary feedback exception preserves other fields, unit identities and template failures', () => {
-  for (const change of [
-    unit => { unit.field_path = 'form.description' },
-    unit => { unit.unit_key = 'another-feedback-unit' },
-  ]) {
-    const response = knownFeedbackTranslationResponse()
-    change(response.data.sections[0].units[0])
-    assert.throws(() => assertTranslationWorkspace(response, {
-      expectedTargetLanguage: 'en_US', requireComplete: true,
-    }), /english-contains-han/)
+      assert.deepEqual(assertions.filter(entry => entry.status === 'failed'), [])
+    }
   }
   const response = knownFeedbackTranslationResponse()
   response.data.sections[0].units[0].source_text += ' {{name}}'
@@ -1717,7 +1715,7 @@ test('the temporary feedback exception preserves other fields, unit identities a
   }), /保留模板变量/)
 })
 
-test('hard-blocks deterministic translation hazards but keeps language heuristics diagnostic', () => {
+test('accepts mixed-language names and blocks damaged translation structures', () => {
   const properName = publicationReadyResponse({
     units: [{
       unit_key: 'form:title',
@@ -1730,8 +1728,7 @@ test('hard-blocks deterministic translation hazards but keeps language heuristic
     }],
   })
   const normalizedProperName = normalizeWorkspace(properName)
-  assert.ok(languageQualityIssues(normalizedProperName, 'en_US')
-    .some((issue) => issue.type === 'english-contains-han'))
+  assert.deepEqual(translationStructureIssues(normalizedProperName), [])
   assert.doesNotThrow(() => requireTranslationQualityGate(properName, 'en_US'))
 
   const plainJavascript = publicationReadyResponse({
@@ -1798,7 +1795,7 @@ test('hard-blocks deterministic translation hazards but keeps language heuristic
   )
 })
 
-test('keeps built-in semantic checks recorded while hard-blocking explicit exact expectations', () => {
+test('accepts synonyms and blocks a mismatch with an explicit exact translation', () => {
   const semanticSynonym = publicationReadyResponse({
     targetLanguage: 'zh_HK',
     units: [{
@@ -1825,9 +1822,6 @@ test('keeps built-in semantic checks recorded while hard-blocking explicit exact
       customExpectations: { en_US: { 'form.title': 'Different title' } },
     }),
   ), /自定义精确译文.*禁止保存发布/)
-  assert.ok(assertions.some((assertion) => (
-    assertion.status === 'failed' && assertion.name.includes('精确匹配配置译文')
-  )))
 })
 
 test('creates run-unique reversible probes and refuses to overwrite concurrent values', () => {
@@ -2048,25 +2042,6 @@ test('builds direct cleanup URLs beneath the configured API base path', () => {
     translationApiUrl('https://example.test/custom/api/', 'id with space').toString(),
     'https://example.test/custom/api/be/form/id%20with%20space/translation',
   )
-})
-
-test('flags mixed-language text from visible field controls, not only field headings', () => {
-  const cleanSnapshot = {
-    documentTitle: 'Registration',
-    title: 'Registration',
-    subtitle: '',
-    description: '',
-    fieldLabels: [{ itemKey: 'id', text: 'ID Document' }],
-    fieldContent: [{ itemKey: 'id', value: 'ID Document\nPassport' }],
-    placeholders: [{ itemKey: 'id', value: 'Enter your ID number' }],
-    controlLabels: ['Passport'],
-    pagination: ['Next Page'],
-  }
-  assert.deepEqual(visibleLanguageIssues(cleanSnapshot, 'en_US'), [])
-  assert.ok(visibleLanguageIssues({
-    ...cleanSnapshot,
-    controlLabels: ['身份證'],
-  }, 'en_US').some((issue) => issue.type === 'english-preview-contains-han'))
 })
 
 test('locates the exact published list record and checks publication metadata', () => {

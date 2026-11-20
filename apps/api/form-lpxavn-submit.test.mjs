@@ -900,6 +900,26 @@ test('selects the traditional Chinese address alias and returns the rendered val
   }
 })
 
+test('selects exact option label when quota is part of its accessible name', async () => {
+  const browser = await launchGoogleChrome()
+  try {
+    const page = await browser.newPage()
+    await page.setContent(`<button role="combobox" aria-controls="choices" aria-expanded="false">请选择</button>
+      <div id="choices" role="listbox" hidden>
+        <div role="option"><span class="fb-runtime-select-option-label">选项2</span><span>剩余 9</span></div>
+        <div role="option"><span class="fb-runtime-select-option-label">选项20</span><span>剩余 9</span></div>
+      </div><script>
+        const trigger = document.querySelector('button'), list = document.querySelector('#choices');
+        trigger.onclick = () => { trigger.setAttribute('aria-expanded','true'); list.hidden = false; };
+        list.onclick = event => { const option = event.target.closest('[role="option"]'); if (!option) return;
+          trigger.textContent = option.querySelector('.fb-runtime-select-option-label').textContent;
+          trigger.setAttribute('aria-expanded','false'); list.hidden = true; };
+      </script>`)
+    assert.equal(await selectOption(page, page.getByRole('combobox'), '选项2', '下拉选择'), '选项2')
+    assert.equal(await page.getByRole('combobox').innerText(), '选项2')
+  } finally { await browser.close() }
+})
+
 test('retries temporary page-validation gateway failures only', () => {
   for (const status of [405, 408, 425, 429, 500, 502, 503, 504]) {
     assert.equal(isRetryablePageValidationStatus(status), true)
@@ -959,12 +979,15 @@ test('requires the result API to match this POST identity and credential without
     ok: () => true, json: async () => ({ code, data }),
     request: () => ({ headers: () => ({ 'x-form-result-token': supplied }) }),
   })
-  const data = { submission: { id: 'submission-123', form_id: FORM_ID, revision_no: 1 }, participants: [] }
-  const expected = { formId: FORM_ID, submissionId: 'submission-123', credential }
+  const postData = { submission_status: 'submitted_success', submission_status_title: '提交成功', submission_status_text: '已收到本次填报。' }
+  const data = { ...postData, submission: { id: 'submission-123', form_id: FORM_ID, revision_no: 1 }, participants: [] }
+  const expected = { formId: FORM_ID, submissionId: 'submission-123', credential, postData }
   assert.deepEqual(await assertSubmissionResultRead(response(data), expected), data)
   await assert.rejects(() => assertSubmissionResultRead(response(data, 30001), expected), /业务码必须为 0/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission: { ...data.submission, id: 'other' } }), expected), /本次提交的提报/)
   await assert.rejects(() => assertSubmissionResultRead(response(data, 0, 'bad-token'), expected), /本次提交签发/)
+  await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status: 'pending_approval' }), expected), /业务状态必须为成功/)
+  await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status_text: '错误状态说明' }), expected), /与本次提交一致/)
   const records = []
   await runWithAssertionRecorder('form-lpxavn-submit', entry => records.push(entry),
     () => assertSubmissionResultRead(response(data), expected))

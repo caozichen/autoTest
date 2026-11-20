@@ -173,6 +173,7 @@ for (const variant of ['automation', 'manager']) test(`${variant}: replaces the 
   try {
     const page = await browser.newPage()
     const formId = 'notification-toggle-fixture'
+    const emailLabel = variant === 'manager' ? '郵件' : '電郵'
     let saved
     const writes = []
     const key = variant === 'manager' ? 'admin_notification' : 'user_notification'
@@ -184,7 +185,7 @@ for (const variant of ['automation', 'manager']) test(`${variant}: replaces the 
       <button role="switch" aria-label="${switchName}" aria-checked="false">${switchName}</button>
       <article hidden>
         <label><span>触发条件 <span aria-hidden="true">*</span></span><button role="combobox">提交成功</button></label>
-        <label><span>通知类型 <span aria-hidden="true">*</span></span><button role="combobox">邮件</button></label>
+        <label><span>通知类型 <span aria-hidden="true">*</span></span><button role="combobox">${emailLabel}</button></label>
         ${recipients ? '<button aria-label="移除测试管理者">测试管理者</button>' : ''}
         <div class="notification-email-template-subject" contenteditable="true"><span contenteditable="false">表单名称</span> 提交成功通知</div>
         <div class="notification-email-template-editor"><div contenteditable="true"><p>默认正文</p></div></div>
@@ -273,10 +274,13 @@ for (const variant of ['automation', 'manager']) test(`${variant}: replaces the 
       await route.fulfill({ json: { code: 0, data } })
     })
     await page.goto('https://notification.test/')
+    await page.evaluate(() => localStorage.setItem('arco-locale', 'zh-HK'))
     const assertions = []
+    const warnings = []
     const configure = variant === 'manager' ? configureManagerNotification : configureAutomationNotification
     const result = await runWithAssertionRecorder('form-all-fields-publish', item => assertions.push(item), () => configure({
       page, formId, content,
+      logger: (level, message, details) => { if (level === 'warning') warnings.push(details) },
       readForm: () => page.evaluate(async id => (await fetch('/api/be/form/' + id).then(response => response.json())).data.form, formId),
     }))
     assert.equal(writes.length, 1, 'enabling must not require or introduce a separate config write')
@@ -284,6 +288,8 @@ for (const variant of ['automation', 'manager']) test(`${variant}: replaces the 
     assert.equal(result.subject, content.subject)
     assert.equal(result.body, content.body)
     assert.deepEqual(result.savedParameters, saved)
+    assert.deepEqual(warnings.map(({ actual, expected }) => [actual, expected]),
+      variant === 'manager' ? [['郵件', '電郵']] : [])
     assert.deepEqual(assertions.filter(item => item.status === 'failed'), [])
   } finally {
     await browser.close()
