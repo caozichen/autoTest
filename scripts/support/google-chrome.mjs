@@ -37,7 +37,9 @@ export async function launchGoogleChrome(options = {}) {
       }
       return ready.get(page)
     }
-    context.on('page', track)
+    // Playwright rethrows rejected promises returned by event handlers.
+    // track already owns background setup errors and caches the result for newPage.
+    context.on('page', page => { track(page) })
     const newPage = context.newPage.bind(context)
     context.newPage = async () => {
       const page = await newPage()

@@ -5,7 +5,7 @@ import test from 'node:test'
 
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
 import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
-import { DEFAULT_RESPONSE_DRAIN_TIMEOUT_MS } from '../../scripts/support/api-response-recorder.mjs'
+import { attachNetworkObserver, DEFAULT_RESPONSE_DRAIN_TIMEOUT_MS } from '../../scripts/support/api-response-recorder.mjs'
 import { DEFAULT_ABORT_CLEANUP_TIMEOUT_MS } from './script-runner.mjs'
 import { DEFAULT_CANCELLATION_WAIT_TIMEOUT_MS } from './server.mjs'
 import { ONE_PIXEL_PNG } from './support/form-all-fields-submit-full-run-fixture.mjs'
@@ -32,6 +32,7 @@ import {
   findShareUrlSecretLeaks,
   languageCodeForDisplayLabel,
   languageLabelPattern,
+  loadPersistedWorkspace,
   translationStructureIssues,
   navigationRequestPage,
   normalizeTranslationWorkspace,
@@ -689,6 +690,94 @@ test('registers both response watchers before navigation and preserves response 
   ])
 })
 
+test('reports dictionary bootstrap rejection during the persisted-workspace navigation', { timeout: 12_000 }, async (t) => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const origin = 'http://translation.fixture'
+  const translationUrl = `${origin}/form-activity/translation?id=example`
+  const dictionaryPath = '/api/base/dict/tree'
+  const workspacePath = '/api/be/form/example/translation'
+  const dictionaryError = '系统枚举缓存文件尚未生成，请联系系统管理员。'
+  const requests = []
+  await page.route(`${origin}/**`, (route) => {
+    const url = new URL(route.request().url())
+    requests.push(url.pathname)
+    if (url.pathname === dictionaryPath) {
+      return route.fulfill({ status: 200, json: { code: '500001', message: dictionaryError, data: [] } })
+    }
+    if (url.pathname === '/form-activity/translation') {
+      return route.fulfill({
+        contentType: 'text/html',
+        body: `<!doctype html><script>
+          (async () => {
+            const response = await fetch(${JSON.stringify(dictionaryPath)})
+            const dictionary = await response.json()
+            if (Number(dictionary.code) === 0) await fetch(${JSON.stringify(workspacePath)})
+          })()
+        </script>`,
+      })
+    }
+    return route.fulfill({ status: 404 })
+  })
+  const observedEvents = ['response', 'framenavigated', 'request']
+  const before = observedEvents.map(event => page.listenerCount(event))
+  await assert.rejects(
+    loadPersistedWorkspace(page, translationUrl, 'example', 'zh_HK', 1),
+    { message: new RegExp(`zh_HK.*GET /api/base/dict/tree.*500001.*${dictionaryError}`) },
+  )
+  assert.ok(requests.includes(dictionaryPath))
+  assert.ok(!requests.includes(workspacePath))
+  assert.deepEqual(observedEvents.map(event => page.listenerCount(event)), before)
+})
+
+test('reads only the requested workspace after a successful dictionary bootstrap', { timeout: 12_000 }, async (t) => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const origin = 'http://translation.fixture'
+  const translationUrl = `${origin}/form-activity/translation?id=example`
+  const dictionaryPath = '/api/base/dict/tree'
+  const workspacePath = '/api/be/form/example/translation'
+  const requests = []
+  let bootstrapped = false
+  await page.route(`${origin}/**`, (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname === dictionaryPath) {
+      bootstrapped = true
+      return route.fulfill({ status: 200, json: { code: 0, data: {} } })
+    }
+    if (url.pathname === workspacePath) {
+      const revision = url.searchParams.get('revision_no')
+      const language = url.searchParams.get('target_language')
+      requests.push([revision, language])
+      return route.fulfill({ status: 200, json: { code: 0, data: { revision, language } } })
+    }
+    return route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><script>
+        (async () => {
+          const response = await fetch(${JSON.stringify(dictionaryPath)})
+          const dictionary = await response.json()
+          if (dictionary.code !== 0) return
+          const expected = new URL(location.href).searchParams
+          const path = ${JSON.stringify(workspacePath)}
+          await fetch(path + '?revision_no=2&target_language=en_US')
+          await fetch(path + '?' + expected)
+        })()
+      </script>`,
+    })
+  })
+  const observedEvents = ['response', 'framenavigated', 'request']
+  const before = observedEvents.map(event => page.listenerCount(event))
+  const result = await loadPersistedWorkspace(page, translationUrl, 'example', 'zh_HK', 1)
+  assert.deepEqual(result.outcome.body.data, { revision: '1', language: 'zh_HK' })
+  assert.equal(result.outcome.succeeded, true)
+  assert.equal(bootstrapped, true)
+  assert.deepEqual(requests, [['2', 'en_US'], ['1', 'zh_HK']])
+  assert.deepEqual(observedEvents.map(event => page.listenerCount(event)), before)
+})
+
 test('keeps every response and popup watcher behind the managed action helper', async () => {
   const source = await readFile(
     new URL('../../scripts/form-multilingual-translation-publish.ui.spec.mjs', import.meta.url),
@@ -721,14 +810,90 @@ test('selects the requested target tab before editor checks and translation save
     'utf8',
   )
 
-  assert.match(source, /async function activateTargetLanguage\(page, language\)/)
+  assert.match(source, /async function activateTargetLanguage\(page, language, readOptions\)/)
   assert.match(source, /target-language-tab--active/)
   assert.doesNotMatch(source, /languageCard\.getAttribute\('aria-selected'\)/)
   assert.match(source, /const alternateLanguage = TARGET_LANGUAGES\.find\(\(candidate\) => candidate !== language\)/)
-  assert.match(source, /await activateTargetLanguage\(page, language\)\n  const navItems/)
-  assert.match(source, /async function fillTranslationUnit\(page, language, workspace, unit, value\)[\s\S]*?await activateTargetLanguage\(page, language\)/)
+  assert.match(source, /await activateTargetLanguage\(page, language, readOptions\)\n  const navItems/)
+  assert.match(source, /async function fillTranslationUnit\(page, language, workspace, unit, value, readOptions\)[\s\S]*?await activateTargetLanguage\(page, language, readOptions\)/)
   assert.match(source, /async function waitForRenderedTargetText\(article, unit, language\)/)
   assert.match(source, /UI 译文必须与接口一致，才能保存或发布/)
+})
+
+test('retries a transient target-tab workspace read once and retains its network evidence', { concurrency: 4 }, async t => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const origin = 'http://translation.fixture'
+  const endpoint = `${origin}/api/be/form/retry-test/translation`
+  const editor = `${origin}/form-activity/translation?id=retry-test`
+  const workspace = { revision_no: 1, sections: [], units: [] }
+  const cases = [
+    { name: 'retry succeeds', response: 'recover', expectedRequests: 2, expectedRetries: 1 },
+    { name: 'retry also disconnects', response: 'disconnect', expectedRequests: 2, expectedRetries: 1 },
+    { name: 'another revision disconnects', response: 'disconnect', revisionNo: 2, expectedRequests: 1, expectedRetries: 0 },
+    { name: 'write disconnects', response: 'disconnect', method: 'PUT', expectedRequests: 1, expectedRetries: 0 },
+    { name: 'access is denied', response: 'forbidden', expectedRequests: 1, expectedRetries: 0 },
+  ]
+  await Promise.all(cases.map(args => t.test(args.name, async child => {
+    const page = await browser.newPage()
+    child.after(() => page.close())
+    await page.route(editor, route => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><nav>
+        <button class="target-language-tab target-language-tab--active"><span class="target-language-tab__title">繁体中文</span></button>
+        <button class="target-language-tab"><span class="target-language-tab__title">English</span></button>
+        </nav><script>
+          const tabs = [...document.querySelectorAll('.target-language-tab')]
+          tabs[1].onclick = async () => {
+            try {
+              const response = await fetch(${JSON.stringify(`${endpoint}?revision_no=${args.revisionNo ?? 1}&target_language=en_US`)},
+                { method: ${JSON.stringify(args.method ?? 'GET')} })
+              if (response.ok) {
+                tabs[0].classList.remove('target-language-tab--active')
+                tabs[1].classList.add('target-language-tab--active')
+              }
+            } catch {}
+          }
+        </script>`,
+    }))
+    const requests = []
+    await page.route(`${endpoint}?*`, route => {
+      requests.push(route.request().method())
+      if (args.response === 'forbidden') return route.fulfill({ status: 403, json: { code: 403 } })
+      if (args.response === 'recover' && requests.length === 2) {
+        return route.fulfill({ status: 200, json: { code: 0 } })
+      }
+      return route.abort('internetdisconnected')
+    })
+    const observer = attachNetworkObserver(page)
+    child.after(() => observer.stop())
+    await observer.ready
+    await page.goto(editor)
+    const warnings = []
+    const assertions = []
+    const logger = (level, message) => { if (level === 'warning') warnings.push(message) }
+    const select = () => runWithAssertionRecorder('form-multilingual-translation-publish',
+      assertion => assertions.push(assertion), () => assertTranslationEditorMatchesWorkspace(
+        page, workspace, 'en_US', logger, { endpoint, revisionNo: workspace.revision_no, logger },
+      ))
+    if (args.response === 'recover') {
+      await select()
+      assert.equal(await page.locator('.target-language-tab--active').innerText(), 'English')
+      assert.equal(assertions.some(assertion => assertion.status === 'failed'), false)
+    } else {
+      await assert.rejects(select, /en_US 保存前必须是当前选中的目标语言标签/)
+      assert.ok(assertions.some(assertion => assertion.name.includes('en_US 保存前应是当前选中的目标语言标签')
+        && assertion.status === 'failed'))
+    }
+    assert.deepEqual(requests, Array(args.expectedRequests).fill(args.method ?? 'GET'))
+    assert.equal(warnings.length, args.expectedRetries)
+    if (args.expectedRetries) assert.match(warnings[0], /ERR_INTERNET_DISCONNECTED/)
+    const evidence = await observer.stop()
+    if (args.response === 'recover') {
+      assert.ok(evidence.api.some(entry => entry.status === 0 && /ERR_INTERNET_DISCONNECTED/.test(entry.error)))
+      assert.ok(evidence.api.some(entry => entry.status === 200 && entry.ok))
+    }
+  })))
 })
 
 test('uses a configurable positive integer AI timeout with a two-minute default', () => {

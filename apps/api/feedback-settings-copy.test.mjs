@@ -22,6 +22,7 @@ test('feedback settings opens the intended editor and reports each outdated labe
         await page.route('http://feedback.test/', route => route.fulfill({
           contentType: 'text/html; charset=utf-8',
           body: `<section id="unrelated"><header><h1>其他設定</h1><button role="switch">選項</button></header>
+              <div class="notification-email-template-editor">unrelated editor</div>
               <button aria-label="編輯"><svg class="lucide-square-pen"></svg></button></section>
             <section id="feedback"><header>${icons ? '<svg class="lucide-circle-check"></svg>' : ''}
               <h1>${labels[0]}</h1><button role="switch" aria-label="${labels[1]}" aria-checked="false"></button></header>
@@ -32,7 +33,7 @@ test('feedback settings opens the intended editor and reports each outdated labe
               const toggle = document.querySelector('#feedback [role="switch"]')
               const edit = document.querySelector('#edit')
               toggle.onclick = () => { toggle.setAttribute('aria-checked', 'true'); edit.hidden = false }
-              edit.onclick = () => { edit.outerHTML = '<div class="message-custom-feedback__editor">editor</div>' }
+              edit.onclick = () => { edit.outerHTML = '<div class="${labels === legacy ? 'message-custom-feedback__editor' : 'notification-email-template-editor'}">editor</div>' }
             </script>`,
         }))
         await page.goto('http://feedback.test/')

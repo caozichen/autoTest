@@ -70,8 +70,15 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
     }
     fixture.data.form.common_config = { privacy_policy: agreement }
     fixture.data.form.notification_config = { customized_feedback: feedback, promotion_link: promotion }
+    const mainland = environmentCode === 'CN_PROD'
+    const systemFeedback = { enabled: mainland ? 1 : 2 }
+    const signatoryList = { enabled: mainland ? 2 : 1, item_keys: [linkedContract.fieldKeys.radio] }
+    fixture.data.form.submitted_config = { ...fixture.data.form.submitted_config, show_submission_status_text: systemFeedback }
+    fixture.data.form.ext_config = { ...fixture.data.form.ext_config, signatory_list: signatoryList }
     linkedContract.settings = {
       schemaVersion: 1,
+      signatoryList,
+      systemFeedback,
       runMarker: 'fixture-settings-compatibility',
       agreement: {
         enabled: true, name: agreement.name, body: agreement.agreements[0].content,
@@ -90,7 +97,8 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
   const artifactRoot = await mkdtemp(join(tmpdir(), 'autotest-all-fields-full-run-'))
   const observedRequests = []
   const resultToken = 'b'.repeat(64)
-  const resultStatus = { submission_status: 'submitted_success', submission_status_title: '提交成功', submission_status_text: '已收到本次填报。' }
+  const resultStatus = { submission_status: 'submitted_success', submission_status_title: '提交成功', submission_status_text: '已收到本次填报。',
+    show_submission_status_text: linkedContract.settings?.systemFeedback?.enabled ?? 1 }
   const resultEndpoint = `/f/form/${formId}/submission/full-run-submission-001?with_answer=0`
   const resultLoader = `
     const resultKey = 'form-result-token:' + encodeURIComponent(${JSON.stringify(formId)}) + ':full-run-submission-001'
@@ -99,7 +107,8 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
     document.querySelector('main').setAttribute('data-submit-success-screen', '')
     document.querySelector('main').setAttribute('data-submit-status', Number(resultBody.code) === 0 ? 'success' : 'error')
     document.querySelector('h1').textContent = resultBody.data?.submission_status_title || ''
-    document.querySelector('h1 + p').textContent = resultBody.data?.submission_status_text || ''
+    if (resultBody.data?.show_submission_status_text === 2) document.querySelector('h1 + p').remove()
+    else document.querySelector('h1 + p').textContent = resultBody.data?.submission_status_text || ''
   `
   let submittedPayload = null
   let siteBaseUrl = ''
@@ -128,6 +137,10 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
           fieldKeys: linkedContract.fieldKeys,
           formSettings: fixture.data.form,
         })
+        if (linkedContract.settings?.signatoryList?.enabled === 1) {
+          html = html.replace('</body>', `<section data-signatory-list>联署名单</section>
+            <script>fetch('/f/form/${formId}/signatory-list?revision_no=1')</script></body>`)
+        }
         if (withQuota) html = html.replace('const submissionId = String(body.data', `
           if (Number(body.code) !== 0) {
             const dialog = document.createElement('div')
@@ -191,6 +204,11 @@ async function runPublicSubmissionFixture(t, { withSettings = false, withQuota =
       if (request.method === 'GET' && requestUrl.pathname === `/f/form/${formId}`) {
         response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
         response.end(JSON.stringify(fixture))
+        return
+      }
+      if (request.method === 'GET' && requestUrl.pathname === `/f/form/${formId}/signatory-list`) {
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ code: 0, data: { item_keys: [linkedContract.fieldKeys.radio], rows: [] } }))
         return
       }
       if (request.method === 'POST' && requestUrl.pathname === `/f/form/${formId}/submission/validate-page`) {

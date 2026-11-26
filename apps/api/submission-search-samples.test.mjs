@@ -5,6 +5,7 @@ import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
 import { resolveChannelFormUrl, assertSubmittedChannel, parseSearchSamples, prepareSubmissionSearchSamples } from '../../scripts/support/submission-search-samples.mjs'
 
 const channel = { code: 'runCode42', title: '本轮测试渠道', link: 'https://form.test/form/?id=form1&channel_code=runCode42' }
+const assistantImageUrl = 'https://file.lingxi.com.hk/custom/ai-assistant.png'
 test('channel URL must preserve environment, form and code, and the real submission must carry that code', () => {
   const base = 'https://form.test/form/?id=form1'
   assert.equal(resolveChannelFormUrl(base), base)
@@ -18,12 +19,14 @@ test('channel URL must preserve environment, form and code, and the real submiss
   assert.throws(() => parseSearchSamples({ remark: '' }))
 })
 
-for (const scenario of ['saved', 'lost-remark', 'lost-channel']) test(`remark preparation independently detects ${scenario}`, async t => {
+for (const scenario of ['saved', 'lost-remark', 'lost-channel', 'pending-assistant-image', 'assistant-image-http-error']) test(`remark preparation independently detects ${scenario}`, { timeout: 20_000 }, async t => {
   let remark = ''
   let writes = 0
   let documents = 0
   const token = 'Bearer fixture-admin'
   const requests = []
+  const resourceResponses = []
+  const withAssistantImage = scenario === 'pending-assistant-image' || scenario === 'assistant-image-http-error'
   const server = createServer(async (request, response) => {
     requests.push({ path: request.url, authorization: request.headers.authorization })
     const path = new URL(request.url, 'http://fixture.test').pathname
@@ -31,6 +34,7 @@ for (const scenario of ['saved', 'lost-remark', 'lost-channel']) test(`remark pr
       documents++
       response.setHeader('Content-Type', 'text/html; charset=utf-8')
       response.end(`<link rel="icon" href="data:,"><aside class="reply-detail-page__aside"><div class="reply-detail-page__tabs"><button class="arco-tabs-tab arco-tabs-tab-active">基本信息</button><button class="arco-tabs-tab">备注</button></div><main id="basic">基本信息</main><div id="remark" hidden><section class="reply-remark__composer-card"><textarea></textarea><button class="arco-btn-primary">确认</button></section><div id="history"></div></div></aside>
+        ${withAssistantImage ? `<img src="${assistantImageUrl}">` : ''}
         <script>const endpoint='/api/be/form/form1/submission/submission1/remark';
         const headers={Authorization:localStorage.getItem('token'),'Content-Type':'application/json'};
         async function load(){const body=await fetch(endpoint,{headers}).then(r=>r.json());document.querySelector('#history').replaceChildren(...body.data.list.map(item=>{const p=document.createElement('p');p.className='reply-remark__content';p.textContent=item.remark;return p}))}
@@ -58,9 +62,23 @@ for (const scenario of ['saved', 'lost-remark', 'lost-channel']) test(`remark pr
   const origin = `http://127.0.0.1:${server.address().port}`
   const browser = await launchGoogleChrome()
   t.after(async () => { await browser.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) })
-  const run = () => prepareSubmissionSearchSamples({ browser, siteBaseUrl: origin, apiBaseUrl: `${origin}/api`, authorization: token,
-    formId: 'form1', submissionId: 'submission1', channel, runMarker: 'fixture-run', variables: {} })
-  if (scenario === 'saved') {
+  const fixtureBrowser = {
+    async newContext(options) {
+      const context = await browser.newContext(options)
+      if (scenario === 'pending-assistant-image') {
+        // Leave the intercepted request pending through the remark checks.
+        await context.route(assistantImageUrl, () => {})
+      } else if (scenario === 'assistant-image-http-error') {
+        await context.route(assistantImageUrl, route => route.fulfill({ status: 404 }))
+      }
+      return context
+    },
+  }
+  const run = () => prepareSubmissionSearchSamples({ browser: fixtureBrowser, siteBaseUrl: origin, apiBaseUrl: `${origin}/api`, authorization: token,
+    formId: 'form1', submissionId: 'submission1', channel, runMarker: 'fixture-run', variables: {},
+    recordResourceResponse: entry => resourceResponses.push(entry),
+  })
+  if (scenario === 'saved' || withAssistantImage) {
     const result = await run()
     assert.equal(result.remark, remark)
     assert.equal(result.channel.code, channel.code)
@@ -68,4 +86,10 @@ for (const scenario of ['saved', 'lost-remark', 'lost-channel']) test(`remark pr
   } else await assert.rejects(run())
   assert.equal(writes, 1, 'persistence verification must not repeat writes or create a new submission')
   assert.ok(documents >= 2)
+  const images = resourceResponses.filter(entry => entry.url === assistantImageUrl)
+  if (scenario === 'pending-assistant-image') {
+    assert.ok(images.some(entry => entry.incomplete && entry.warning && !entry.ok && !entry.ignored))
+  } else if (scenario === 'assistant-image-http-error') {
+    assert.ok(images.some(entry => entry.status === 404 && !entry.ok && !entry.warning))
+  }
 })

@@ -29,6 +29,12 @@
       "description": "本次提报断言 JSON，支持 title、primaryContactName、groupContactName、fields 和 fieldIdentities（itemKey/groupCode/groupIndex），不按同名字段显示顺序定位。"
     },
     {
+      "id": "submission-list-revision-sample",
+      "key": "REVISION_COMPARISON_SAMPLE",
+      "value": "{}",
+      "description": "TEST 默认读取预置的双版本表单。可通过 JSON 指定 formId、最近一版新增的字段标题 addedSubject、属性有空值的原有字段标题 emptySubject 和空值一侧 emptySide（before 或 after）。"
+    },
+    {
       "id": "form-submission-list-check-admin-locale",
       "key": "ADMIN_LOCALE",
       "value": "zh-CN",

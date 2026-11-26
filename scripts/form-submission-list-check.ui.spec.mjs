@@ -1,4 +1,5 @@
 import { assertSubmissionScore } from './support/form-scoring.mjs'
+import { checkAttachmentDownload, checkContactNotification, checkRevisionComparison } from './support/submission-release-checks.mjs'
 import { detailFieldRows, parseFieldIdentities } from './support/submission-detail-fields.mjs'
 import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel } from './support/submission-management-enhancements.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
@@ -23,7 +24,7 @@ const ACTION_TIMEOUT_MS = 30_000
 const SEARCH_RESPONSE_TIMEOUT_MS = 15_000
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-export const DETAILS_TAB_PATTERN = /^(?:提报详情|提報詳情|Submission Details?|填报详情|填報詳情|填报记录|填報記錄|反馈记录|[反回]饋記錄|Feedback Records|Responses)(?:\s*[（(][\d,.\s]+[)）])?$/i
+export const DETAILS_TAB_PATTERN = /^\s*(?:提报详情|提報詳情|Submission Details?|填报详情|填報詳情|填报记录|填報記錄|反馈记录|[反回]饋記錄|Feedback Records|Responses)(?:\s*[（(][\d,.\s]+[)）])?\s*$/i
 const CONTACT_TAB_PATTERN = /(?:联系人信息|聯絡人資訊|聯繫人資訊|Contact Information)/i
 const CONTACT_TAG_PATTERN = /^(?:已关联联系人|已關聯聯絡人|已關聯聯繫人|Contact linked)$/i
 const VIEW_PATTERN = /^(?:查看|檢視|View)$/i
@@ -139,7 +140,7 @@ function assertConsistentName(explicitName, fieldName, label) {
 function parseSubmissionAssertions(value) {
   const parsed = parseJsonObject(value, 'SUBMISSION_ASSERTIONS')
   const unknownKeys = Object.keys(parsed).filter((key) => (
-    !['title', 'primaryContactName', 'groupContactName', 'fields', 'searchSamples', 'fieldIdentities', 'choiceSupplements', 'totalScore'].includes(key)
+    !['title', 'primaryContactName', 'groupContactName', 'fields', 'searchSamples', 'fieldIdentities', 'choiceSupplements', 'totalScore', 'attachmentFilename'].includes(key)
   ))
   if (unknownKeys.length > 0) {
     throw new Error(`SUBMISSION_ASSERTIONS 包含不支持的配置项：${unknownKeys.join(', ')}`)
@@ -170,6 +171,7 @@ function parseSubmissionAssertions(value) {
     primaryContactName,
     groupContactName,
     fields,
+    ...(parsed.attachmentFilename === undefined ? {} : { attachmentFilename: requiredAttachmentFilename(parsed.attachmentFilename) }),
     ...(parsed.totalScore === undefined ? {} : { totalScore: parsed.totalScore }),
     ...(parsed.choiceSupplements === undefined ? {} : { choiceSupplements: parseChoiceSupplements(parsed.choiceSupplements) }),
     ...(parsed.fieldIdentities === undefined ? {} : { fieldIdentities: parseFieldIdentities(parsed.fieldIdentities, fields) }),
@@ -179,6 +181,13 @@ function parseSubmissionAssertions(value) {
       + Number(Boolean(groupContactName))
       + Object.keys(fields).filter((label) => !['姓名[1]', '姓名[2]', 'Name[1]', 'Name[2]'].includes(label)).length,
   }
+}
+
+function requiredAttachmentFilename(value) {
+  if (typeof value !== 'string' || !value.trim() || /[/\\\r\n]/.test(value)) {
+    throw new Error('SUBMISSION_ASSERTIONS.attachmentFilename 必须是上传时的原文件名')
+  }
+  return value
 }
 
 function createFuzzyProbe(value) {
@@ -596,6 +605,7 @@ async function openAndInspectDetail(page, {
   await flowExpect(submission?.form_id, '答卷所属表单不匹配时应停止后续详情检查').toBe(formId)
 
   const names = await detailNameValues(page, detailRoot, assertions.fieldIdentities)
+  if (assertions.attachmentFilename) await checkAttachmentDownload(page, detailRoot, assertions.attachmentFilename)
   const answerNames = []
   const collectNames = (value) => {
     if (!value || typeof value !== 'object') return
@@ -1288,6 +1298,9 @@ async function runContactDateSearch(page, {
 async function runContactChecks(page, {
   apiContext,
   names,
+  notificationEnabled,
+  environmentCode,
+  locale,
   logger,
   signal,
 }) {
@@ -1318,6 +1331,7 @@ async function runContactChecks(page, {
   }
 
   const initialTargetContactRow = dataRows(page).filter({ hasText: names[0] }).first()
+  const notification = await checkContactNotification(page, initialTargetContactRow, notificationEnabled, locale, environmentCode)
   const initialTargetContactText = await initialTargetContactRow.innerText().catch(() => '')
   const contactDate = initialTargetContactText.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? ''
   expect(contactDate, '联系人初始列表目标行应包含 YYYY-MM-DD 日期，供填报时间筛选使用')
@@ -1353,7 +1367,7 @@ async function runContactChecks(page, {
   }, '联系人筛选重置后列表接口'))
   await resetFilterCard(filterCard)
   await inspectContactResponse(await resetResponsePromise, names, '联系人筛选重置后列表接口')
-  return { attemptedCount, succeededCount }
+  return { attemptedCount, succeededCount, notification }
 }
 
 async function screenshotFailure(page, formId, artifactWriter) {
@@ -1436,6 +1450,7 @@ export async function run({
   scriptId = SCRIPT_ID,
   siteBaseUrl,
   apiBaseUrl,
+  environmentCode,
   requestPath = DEFAULT_REQUEST_PATH,
   variables = {},
   extraHTTPHeaders,
@@ -1459,6 +1474,15 @@ export async function run({
   const apiPathPrefix = apiUrl.pathname.replace(/\/+$/, '') || '/'
   const { formId, submissionId } = resolveListContext(listUrl, variables)
   const assertions = parseSubmissionAssertions(variables.SUBMISSION_ASSERTIONS)
+  const override = parseJsonObject(variables.REVISION_COMPARISON_SAMPLE, 'REVISION_COMPARISON_SAMPLE')
+  const revisionSample = Object.keys(override).length ? override : environmentCode === 'TEST'
+    ? { formId: 'q11ZBY', addedSubject: '新增字段 1126', emptySubject: '说明变更字段 1126', emptySide: 'before' }
+    : null
+  const compareVersions = Boolean(revisionSample)
+  if (compareVersions && (![revisionSample.addedSubject, revisionSample.emptySubject].every(value =>
+    typeof value === 'string' && value.trim()) || !['before', 'after'].includes(revisionSample.emptySide))) {
+    throw new Error('REVISION_COMPARISON_SAMPLE 需要 addedSubject、emptySubject 和 emptySide（before/after）')
+  }
   const apiContext = {
     origin: apiUrl.origin,
     apiPathPrefix,
@@ -1538,7 +1562,12 @@ export async function run({
         mutationState.unexpectedMutations.push(`${request.method()} ${request.url()}`)
       }
     })
+    let identityResponse
     page.on('response', (response) => {
+      const url = new URL(response.url())
+      if (url.origin === apiUrl.origin && url.pathname === `${apiPathPrefix === '/' ? '' : apiPathPrefix}/be/auth-user`) {
+        identityResponse = response
+      }
       if (isSubmissionListResponse(response, apiContext)) endpointCounts.submission += 1
       if (isContactListResponse(response, apiContext)) endpointCounts.contact += 1
       if (isTabCountsResponse(response, apiContext)) endpointCounts.tabCounts += 1
@@ -1645,6 +1674,9 @@ export async function run({
     const targetRowAfterSettings = await targetRowFromIndex(page, returnedInspection.targetIndex)
     await recordAndRequireVisible(targetRowAfterSettings, '保存字段设置后目标提报行应仍然可见')
     const rowValues = await rowValuesByHeader(page, targetRowAfterSettings)
+    if (assertions.attachmentFilename) {
+      await checkAttachmentDownload(page, targetRowAfterSettings, assertions.attachmentFilename)
+    }
     let sortingChecks = []
     if (assertions.choiceSupplements) {
       networkObserver.setPhase('提报列表五字段 UI 排序')
@@ -1671,9 +1703,19 @@ export async function run({
     ).toBe(enabledSearchDefinitions.length)
 
     networkObserver.setPhase('联系人列表与检索验证')
+    if (environmentCode === 'TEST') {
+      flowExpect(identityResponse, 'TEST 联系人通知检查必须先收到机构身份与能力接口').toBeTruthy()
+    }
+    const authUser = identityResponse ? (await readJsonResponse(identityResponse, '机构能力接口')).body?.data : null
+    if (identityResponse) flowExpect(authUser?.team, '机构能力回读必须返回当前机构').toBeTruthy()
+    const notificationEnabled = authUser?.team?.features?.some(feature =>
+      feature.feature_code === 'form_contact_notify' && Number(feature.enabled) === 1) ?? false
     const contactSearches = await runContactChecks(page, {
       apiContext,
       names: [primaryContactName, groupContactName],
+      notificationEnabled,
+      environmentCode,
+      locale: resolveAdminLocale(variables),
       logger,
       signal,
     })
@@ -1681,6 +1723,17 @@ export async function run({
       ...assertions,
       title: assertions.title || topInformation.actualTitle,
     })
+
+    let revisionComparison
+    if (compareVersions) {
+      networkObserver.setPhase('历史版本缺失值、空值及交换比较')
+      if (revisionSample.formId && revisionSample.formId !== formId) {
+        const revisionUrl = new URL(listUrl)
+        revisionUrl.searchParams.set('id', requiredIdentifier(revisionSample.formId, '版本样本表单 ID'))
+        await page.goto(revisionUrl.toString(), { waitUntil: 'domcontentloaded' })
+      }
+      revisionComparison = await checkRevisionComparison(page, resolveAdminLocale(variables), revisionSample)
+    }
 
     networkObserver.setPhase('网络健康封账')
     const networkEvidence = await networkObserver.stop({ signal })
@@ -1731,6 +1784,9 @@ export async function run({
       submissionSearchCount: submissionSearches.attemptedCount,
       successfulSubmissionSearchCount: submissionSearches.succeededCount,
       sortingChecks,
+      attachmentFilename: assertions.attachmentFilename,
+      contactNotification: contactSearches.notification,
+      revisionComparison,
       contactSearchCount: contactSearches.attemptedCount,
       successfulContactSearchCount: contactSearches.succeededCount,
       businessRequestCount,

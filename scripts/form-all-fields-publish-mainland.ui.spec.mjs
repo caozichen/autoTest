@@ -52,6 +52,8 @@ export function assertMainlandClassificationTagOptionsAvailable(selectedCategory
 export async function configureMainlandAdditionalSettings(options) {
   return configurePostCollectionSettings(options, {
     assertClassificationTagOptionsAvailable: assertMainlandClassificationTagOptionsAvailable,
+    signatoryEnabled: false,
+    systemFeedbackEnabled: true,
   })
 }
 

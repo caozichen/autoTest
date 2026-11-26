@@ -141,7 +141,7 @@ function parseSubmissionAssertions(value) {
   const fields = normalizeFieldAssertions(parsed.fields)
   const editFields = normalizeEditFieldAssertions(parsed.editFields)
   const unknownKeys = Object.keys(parsed).filter((key) => (
-    !['title', 'status', 'texts', 'fields', 'editFields', 'primaryContactName', 'groupContactName', 'searchSamples', 'fieldIdentities', 'choiceSupplements', 'totalScore'].includes(key)
+    !['title', 'status', 'texts', 'fields', 'editFields', 'primaryContactName', 'groupContactName', 'searchSamples', 'fieldIdentities', 'choiceSupplements', 'totalScore', 'attachmentFilename'].includes(key)
   ))
   if (unknownKeys.length > 0) {
     throw new Error(`SUBMISSION_ASSERTIONS 包含不支持的配置项：${unknownKeys.join(', ')}`)

@@ -4,6 +4,52 @@ import test from 'node:test'
 import { withRequestRetry } from '../../scripts/support/business-request-retry.mjs'
 import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
 
+test('closing a popup during CDP setup does not raise an unhandled listener rejection', async () => {
+  const failures = []
+  await withRequestRetry({
+    origins: new Set(['http://fixture.test']), apiBaseUrl: 'http://fixture.test/api',
+    signal: new AbortController().signal, onFailure: error => failures.push(error),
+  }, async () => {
+    const browser = await launchGoogleChrome()
+    try {
+      const context = await browser.newContext()
+      const page = await context.newPage()
+      const openSession = context.newCDPSession.bind(context)
+      let started
+      const installing = new Promise(resolve => { started = resolve })
+      let resume
+      const closed = new Promise(resolve => { resume = resolve })
+      let detached
+      const cleanup = new Promise(resolve => { detached = resolve })
+      context.newCDPSession = async target => {
+        const session = await openSession(target)
+        const send = session.send.bind(session)
+        const detach = session.detach.bind(session)
+        session.detach = () => detach().finally(detached)
+        session.send = async (...args) => {
+          if (args[0] === 'Fetch.enable') {
+            started()
+            await closed
+          }
+          return send(...args)
+        }
+        return session
+      }
+      const [popup] = await Promise.all([
+        context.waitForEvent('page'), page.evaluate(() => { window.open('about:blank') }),
+      ])
+      await installing
+      await popup.close()
+      resume()
+      await cleanup
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(failures, [])
+    } finally {
+      await browser.close()
+    }
+  })
+})
+
 test('one UI action exposes one HTTP result while business reads retry and writes run once', async t => {
   const requests = []
   const statuses = {

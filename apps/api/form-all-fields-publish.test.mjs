@@ -5,6 +5,8 @@ import test from 'node:test'
 import { ONE_PIXEL_PNG } from './support/form-all-fields-submit-full-run-fixture.mjs'
 
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
+import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
+import { assertPublicDesignerContent } from '../../scripts/support/form-designer-rich-content.mjs'
 import { run as runMainland } from '../../scripts/form-all-fields-publish-mainland.ui.spec.mjs'
 import {
   ADVANCED_FIELD_TYPES,
@@ -21,6 +23,7 @@ import {
   FORM_CONTENT_ITEMS,
   FORM_SUBTITLE,
   REQUIRED_FIELD_TYPES,
+  assertOnlySavedImageReferencesChanged,
   assertSavedPayloads,
   inspectBusinessResponse,
   requireGroupKey,
@@ -48,6 +51,107 @@ function createScreenshotArtifactWriter(captures, stepId) {
 }
 
 const IMAGE_FILE_NAME = basename(DEFAULT_HEADER_IMAGE_PATH)
+
+test('only persisted references for the newly uploaded header and choice images explain a dirty draft', () => {
+  const uploadId = 'header-upload'
+  const image = { upload_id: uploadId, position: { x: '50%', y: '50%' } }
+  const draft = {
+    itemsPayload: { items: [{ type_code: 'radio', item_key: 'radio', option: {
+      choices: [
+        { value: 'choice-1', quantity: 9, image_url: 'https://files.test/files/a.png', upload_id: 'choice-upload' },
+        { value: 'choice-2', quantity: 8, image_url: 'https://files.test/files/b.png', upload_id: 'other-upload' },
+      ],
+    } }] },
+    configPayload: { theme_config: { header_image: { image }, form_title: { font_size: '32px' } } },
+  }
+  const stored = { id: 'header-file', path: 'files/header.png', position: image.position }
+  const current = structuredClone(draft)
+  current.configPayload.theme_config.header_image.image = structuredClone(stored)
+  const currentChoice = current.itemsPayload.items[0].option.choices[0]
+  delete currentChoice.upload_id
+  currentChoice.image_id = 'choice-file'
+  const otherChoice = current.itemsPayload.items[0].option.choices[1]
+  delete otherChoice.upload_id
+  otherChoice.image_id = 'other-choice-file'
+  const savedItems = structuredClone(current.itemsPayload.items)
+  const check = (payload, header = stored, upload = uploadId, items = savedItems) =>
+    assertOnlySavedImageReferencesChanged(draft, payload, header, upload, items)
+  check(current)
+
+  const convertedItems = structuredClone(savedItems)
+  const convertedUrl = 'https://files.test/files/a.webp'
+  convertedItems[0].option.choices[0].image_url = convertedUrl
+  check(current, stored, uploadId, convertedItems)
+  const convertedCurrent = structuredClone(current)
+  convertedCurrent.itemsPayload.items[0].option.choices[0].image_url = convertedUrl
+  check(convertedCurrent, stored, uploadId, convertedItems)
+  assert.throws(() => check(convertedCurrent), /选项配图地址/)
+  assert.equal(savedItems[0].option.choices[0].image_url, 'https://files.test/files/a.png')
+  assert.equal(convertedCurrent.itemsPayload.items[0].option.choices[0].image_url, convertedUrl)
+
+  for (const url of [
+    'https://unrelated.test/files/a.webp',
+    'http://files.test/files/a.webp',
+    'https://files.test/other/a.webp',
+    'https://files.test/files/a.webp?other=1',
+    'https://files.test/files/a.webp#other',
+    'https://files.test/files/a.jpg',
+    'https://files.test/files/b.webp',
+  ]) {
+    const wrongItems = structuredClone(convertedItems)
+    wrongItems[0].option.choices[0].image_url = url
+    assert.throws(() => check(current, stored, uploadId, wrongItems), /选项配图回读地址/)
+  }
+  const wrongCurrent = structuredClone(convertedCurrent)
+  wrongCurrent.itemsPayload.items[0].option.choices[0].image_url = otherChoice.image_url
+  assert.throws(() => check(wrongCurrent, stored, uploadId, convertedItems), /设计器选项配图地址/)
+  const webpDraft = structuredClone(draft)
+  webpDraft.itemsPayload.items[0].option.choices[0].image_url = convertedUrl
+  assert.throws(() => assertOnlySavedImageReferencesChanged(webpDraft, current, stored, uploadId, savedItems),
+    /选项配图回读地址/)
+
+  assert.throws(() => check(current, stored, 'another-upload'), /本次上传头图/)
+  for (const key of ['id', 'path']) {
+    for (const value of ['', 'unrelated-file']) {
+      assert.throws(() => check(current, { ...stored, [key]: value }), /头图/)
+    }
+  }
+  for (const key of ['value', 'image_id', 'image_url']) {
+    const wrongItems = structuredClone(savedItems)
+    wrongItems[0].option.choices[0][key] = 'different'
+    assert.throws(() => check(current, stored, uploadId, wrongItems), /选项配图/)
+  }
+  for (const edit of [
+    value => { value.itemsPayload.items[0].option.choices[0].quantity++ },
+    value => { value.configPayload.theme_config.form_title.font_size = '28px' },
+    value => { value.configPayload.theme_config.header_image.image.position.x = '0%' },
+  ]) {
+    const edited = structuredClone(current)
+    edit(edited)
+    assert.throws(() => check(edited), /未保存的改动/)
+  }
+})
+
+test('public designer content retains both sizes on narrow screens and restores the viewport', async () => {
+  const browser = await launchGoogleChrome()
+  try {
+    const viewport = { width: 1280, height: 800 }
+    const page = await browser.newPage({ viewport })
+    await page.setContent(`<h1 class="fb-runtime-form-title" style="font-size:32px">报名</h1>
+      <p class="fb-runtime-form-subtitle" style="font-size:20px">活动说明</p>
+      <div class="fb-runtime-form-content"><table><tr><td>时间</td><td>09:30</td></tr></table>
+      <video controls src="about:blank"></video><a href="#file">报名.txt</a></div>`)
+    const contract = { title: '32px', subtitle: '20px', tableText: '时间', video: 'about:blank',
+      attachmentName: '报名.txt', attachment: '#file' }
+    await assertPublicDesignerContent(page, contract)
+    assert.deepEqual(page.viewportSize(), viewport)
+    await page.addStyleTag({ content: '@media(max-width: 600px) { .fb-runtime-form-title { font-size: 12px !important } }' })
+    await assert.rejects(assertPublicDesignerContent(page, contract), /窄屏公开页 title 字号/)
+    assert.deepEqual(page.viewportSize(), viewport)
+  } finally {
+    await browser.close()
+  }
+})
 const SYSTEM_ITEM_KEYS = ['duration', 'device', 'os', 'browser']
 const SERVER_TYPE_BY_DESIGNER_TYPE = Object.freeze({
   idCard: 'id_card',
@@ -217,6 +321,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
     [data-fb-date-overlay] { position: fixed; z-index: 20; left: 400px; top: 120px; padding: 8px; background: #fff; border: 1px solid #333; }
     .fb-grid-cols-7 { display: grid; grid-template-columns: repeat(7, 32px); }
     .ProseMirror, .editable-div { min-height: 24px; padding: 2px; border: 1px solid #ddd; }
+    .fb-runtime-form-info { padding: 8px; }
   </style>
 </head>
 <body>
@@ -228,7 +333,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
       'contactGroup',
       ...CONTACT_FIELD_TYPES.slice(3),
       ...COMMON_FIELD_TYPES,
-      'page',
+      'page', 'payment',
       ...new Set([...ADVANCED_FIELD_TYPES, 'description', 'divider']),
     ])}
     const formSubtitle = ${JSON.stringify(FORM_SUBTITLE)}
@@ -438,6 +543,8 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
         inner += button('添加选项', 'data-add-checkbox-option="' + field.key + '"')
       } else if (field.type === 'cascader') {
         inner += button('添加选项', 'data-open-cascader="' + field.key + '"')
+      } else if (field.type === 'payment') {
+        inner += '<div><div><div><button class="payment-tier-handle">档位</button></div></div><div class="ProseMirror" contenteditable="true"></div></div><button aria-label="删除" data-delete-payment><svg class="lucide-trash-2"></svg></button>'
       } else if (field.type === 'description') {
         inner = '<div class="editable-div description-title" contenteditable="true">' + escapeHtml(field.label) + '</div>' +
           '<div class="description-wrapper__desc-editor"><div class="ProseMirror" contenteditable="true">' +
@@ -448,6 +555,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
       if (['radio', 'checkbox', 'select'].includes(field.type)) {
         const optionCount = field.type === 'checkbox' ? field.checkboxOptionCount : 2
         for (let index = 0; index < optionCount; index += 1) {
+          if (field.settings.optionValue) inner += '<button data-option-score-trigger data-score-index="' + index + '">' + (field.scores?.[index] ?? '') + '</button>'
           if (field.settings.optionQuota) inner += '<input data-option-quota-input data-quota-index="' + index + '" value="' + (field.quantities?.[index] || '') + '">'
           if (field.type !== 'select' && field.settings.choiceSupplement) inner += '<span data-choice-supplement-option><button role="checkbox" aria-checked="' + Boolean(field.supplements?.[index]) + '" data-supplement-index="' + index + '">补充信息</button></span>'
         }
@@ -460,6 +568,12 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
       const canvas = document.querySelector('#fields')
       if (!canvas) return
       canvas.innerHTML = fields.map((field) => renderFieldMarkup(field)).join('')
+      const paymentRemove = canvas.querySelector('[data-delete-payment]')
+      if (paymentRemove) paymentRemove.onclick = () => {
+        fields.splice(fields.findIndex(field => field.type === 'payment'), 1)
+        selectedKey = fields[fields.length - 1].key
+        renderDesignerFields()
+      }
       canvas.querySelectorAll('.form-field').forEach((element) => {
         element.addEventListener('click', (event) => {
           if (event.target.closest('input[type="file"], button, [contenteditable="true"]')) return
@@ -511,6 +625,14 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
           field.quantities ||= {}
           field.quantities[input.dataset.quotaIndex] = Number(input.value)
         })
+      })
+      canvas.querySelectorAll('[data-option-score-trigger]').forEach(control => {
+        control.onclick = () => {
+          selectedKey = control.closest('.form-field').dataset.fieldKey
+          renderFieldEditor()
+          document.querySelector('[data-option-score-settings]').click()
+          document.querySelectorAll('[data-option-score-value] input')[Number(control.dataset.scoreIndex)].focus()
+        }
       })
       canvas.querySelectorAll('[data-supplement-index]').forEach((control) => {
         control.addEventListener('click', () => {
@@ -594,11 +716,19 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
         dialog.setAttribute('aria-label', '设置选项分数')
         const count = field.type === 'checkbox' ? field.checkboxOptionCount : 2
         dialog.innerHTML = '<table><tbody>' + Array.from({ length: count }, (_, index) =>
-          '<tr><td><input value="' + (field.scores?.[index] ?? '') + '"></td></tr>').join('') + '</tbody></table><button>保存</button>'
+          '<tr data-option-score-value="' + index + '"><td><input value="' + (field.scores?.[index] ?? '') + '"></td></tr>').join('') + '</tbody></table><button>保存</button><button>取消</button>'
         document.body.append(dialog)
+        dialog.querySelectorAll('button')[1].onclick = () => dialog.remove()
         dialog.querySelector('button').onclick = () => {
+          const empty = [...dialog.querySelectorAll('input')].find(input => !input.value.trim())
+          if (empty) {
+            empty.setAttribute('aria-invalid', 'true')
+            empty.focus()
+            return
+          }
           field.scores = [...dialog.querySelectorAll('input')].map(input => input.value)
           dialog.remove()
+          renderDesignerFields()
         }
       }
       editor.querySelector('[data-option-score-settings]')?.addEventListener('click', openScoreDialog)
@@ -841,8 +971,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
         revision_no: 1,
         title,
         subtitle: formSubtitle,
-        description: '<p><strong>' + formRichTextHeading + '</strong></p><ul><li><p>' +
-          formRichTextItems[0] + '</p></li><li><p>' + formRichTextItems[1] + '</p></li></ul>',
+        description: document.querySelector('.fb-runtime-form-info .ProseMirror').innerHTML,
         items: flattened,
       }
     }
@@ -865,8 +994,8 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
             },
           },
           form_title: {
-            title: { hidden: 2, text_align: 'left' },
-            subtitle: { hidden: 2, text_align: 'left' },
+            title: { hidden: 2, text_align: 'left', font_size: document.querySelector('.fb-runtime-form-title').style.fontSize },
+            subtitle: { hidden: 2, text_align: 'left', font_size: document.querySelector('.fb-runtime-form-subtitle').style.fontSize },
             description: { hidden: 2, text_align: 'left' },
           },
           submit_button: { background_color: palette[1], hidden: 2, text: '提交', font_size: '16px' },
@@ -891,11 +1020,12 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
         app.innerHTML = [
           '<aside class="palette">' + paletteTypes.map((type) => button(type, 'draggable="true" data-component-type="' + type + '"')).join('') + '</aside>',
           button('预览', 'aria-label="预览" id="preview"'),
-          '<h1><div class="editable-div" contenteditable="true">未命名表单</div></h1>',
+          '<form-designer></form-designer><div class="fb-runtime-form-info"><h1 class="fb-runtime-form-title"><div class="editable-div" contenteditable="true">未命名表单</div></h1>',
           '<div class="fb-runtime-form-subtitle"><div class="editable-div" contenteditable="true"></div></div>',
-          '<div class="fb-runtime-form-info"><div><div class="fb-richtext-editor"><div class="rich-toolbar">' +
+          '<div><div class="fb-richtext-editor"><div class="rich-toolbar">' +
             button('加粗', 'aria-label="加粗" data-rich-command="bold"') +
-            button('无序列表', 'aria-label="无序列表" data-rich-command="insertUnorderedList"') +
+            button('更多', 'aria-label="更多" id="toolbar-more"') +
+            ['video', 'attachment'].map(key => '<span data-toolbar-item="' + key + '">' + button(key, 'data-media="' + key + '"') + '</span>').join('') +
             '</div><div class="ProseMirror" contenteditable="true"></div></div></div></div>',
           '<div class="fb-richtext-editor"><div class="ProseMirror" contenteditable="true"></div></div>',
           '<section id="fields"></section>',
@@ -913,6 +1043,57 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
           element.ondragstart = (event) => event.dataTransfer.setData('text/plain', element.dataset.componentType)
         })
         const richEditor = document.querySelector('.fb-runtime-form-info > div > .fb-richtext-editor .ProseMirror')
+        const designer = document.querySelector('form-designer')
+        let saved = false
+        designer.getHasUnsavedChanges = () => !saved
+        designer.getSubmitPayload = () => {
+          for (const [node, max] of [[richEditor, 1000], [document.querySelector('.description-wrapper__desc-editor .ProseMirror'), 1000], [document.querySelector('[data-component-type="payment"].form-field .ProseMirror'), 200]]) {
+            const count = node?.textContent.length || 0
+            if (count > max) throw Object.assign(new Error(max + ' 字，当前 ' + count), { code: 'FORM_DESIGNER_INVALID_RICH_TEXT_LENGTH' })
+          }
+          return { itemsPayload: { items: [] } }
+        }
+        document.querySelector('.fb-runtime-form-info').onclick = event => {
+          if (event.target.closest('button, [contenteditable]')) return
+          const aside = document.querySelector('.fb-edit-aside')
+          aside.innerHTML = '<label>主标题字号<input data-font="title"></label><label>副标题字号<input data-font="subtitle"></label>'
+          aside.querySelectorAll('input').forEach(input => input.oninput = () => {
+            document.querySelector('.fb-runtime-form-' + input.dataset.font).style.fontSize = input.value + 'px'
+          })
+        }
+        document.querySelector('#toolbar-more').onclick = () => {
+          const menu = document.createElement('div')
+          menu.setAttribute('role', 'dialog')
+          menu.innerHTML = '<span data-toolbar-item="bulletList"><button>无序列表</button></span>'
+          document.body.append(menu)
+          menu.querySelector('button').onclick = () => {
+            richMode = 'list'
+            richListValues.push('')
+            menu.remove()
+            richEditor.focus()
+          }
+        }
+        richEditor.onpaste = event => {
+          event.preventDefault()
+          richEditor.insertAdjacentHTML('beforeend', event.clipboardData.getData('text/html'))
+        }
+        document.querySelectorAll('[data-media]').forEach(control => {
+          control.onclick = () => {
+            const dialog = document.createElement('div')
+            dialog.setAttribute('role', 'dialog')
+            dialog.innerHTML = '<input type="file"><button>确定</button>'
+            document.body.append(dialog)
+            dialog.querySelector('button').onclick = () => {
+              const file = dialog.querySelector('input').files[0]
+              const src = location.origin + '/fixture-assets/' + encodeURIComponent(file.name)
+              const el = document.createElement(control.dataset.media === 'video' ? 'video' : 'a')
+              if (el.tagName === 'VIDEO') { el.controls = true; el.src = src }
+              else { el.href = src; el.textContent = file.name }
+              richEditor.append(el)
+              dialog.remove()
+            }
+          }
+        })
         let richMode = 'plain'
         let richHeadingValue = ''
         let richListValues = []
@@ -947,6 +1128,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
         })
         richEditor.addEventListener('beforeinput', (event) => {
           if (event.inputType !== 'insertText' || !event.data) return
+          if (richMode === 'plain') return
           event.preventDefault()
           if (richMode === 'bold') {
             richHeadingValue += event.data
@@ -1018,6 +1200,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
           })
           const toast = document.createElement('div')
           toast.textContent = '保存成功'
+          saved = true
           app.appendChild(toast)
         }
         document.querySelector('#settings').onclick = () => {
@@ -1085,7 +1268,7 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
 }
 
 async function checkCompleteForm({ mainland, environmentCode, execute }) {
-  const hasSmsBalance = environmentCode !== 'HK_PROD'
+  const hasSmsBalance = environmentCode === 'CN_PROD'
   const requests = []
   const apiResponses = []
   const signatureRequests = []
@@ -1269,6 +1452,7 @@ async function checkCompleteForm({ mainland, environmentCode, execute }) {
         data: { items: savedItemsPayload?.items ?? [], form: {
           edit_token: editToken(), status: published ? 'published' : 'draft',
           id: 202, form_id: 202, form_code: '951000000000000202',
+          description: savedItemsPayload?.description, theme_config: savedConfigPayload?.theme_config,
           ...(storedAdditionalSettings ? {
             common_config: { privacy_policy: storedAdditionalSettings.agreement.savedParameters },
             submitted_config: { category_and_tag: storedAdditionalSettings.classificationTags.savedParameters },

@@ -8,6 +8,7 @@ import {
   assertContactItems,
   assertContactSubmissionPayload,
   emailTestContent,
+  recordMailAdminApiResponse,
 } from '../../scripts/form-email-five-submit.ui.spec.mjs'
 import { createFormSettingsContent } from '../../scripts/support/form-settings-content.mjs'
 import { assertSubmissionPeriod, createPeriodRegression, resolveSubmissionPeriod } from '../../scripts/support/form-submission-period.mjs'
@@ -48,6 +49,44 @@ test('contact-only form requires the three original contact fields', () => {
     ...contactItems.slice(0, 2),
     { ...contactItems[2], rule_config: { required: { enabled: 2 } } },
   ], '测试'))
+})
+
+test('temporarily records only the four incomplete TEST list reads as warnings', () => {
+  const adminOrigin = 'https://lx.admin.lingxi.tech'
+  const options = { adminOrigin, environmentCode: 'TEST' }
+  const listUrl = adminOrigin + '/form-activity/list'
+  const entry = {
+    phase: '发布推广设置 timed', method: 'GET', status: 0, ok: false,
+    incomplete: true, failureKind: 'timeout', pageUrl: listUrl, frameUrl: listUrl,
+    url: adminOrigin + '/api/be/form/list?page=1&per_page=20',
+  }
+  const forwarded = []
+  const record = response => forwarded.push(response)
+  for (const path of [
+    '/api/be/form/category',
+    '/api/be/form/list?page=1&per_page=20',
+    '/api/base/display-content?content_keys[]=form_onboarding',
+    '/api/be/sys-user/user/all',
+  ]) {
+    const response = { ...entry, url: adminOrigin + path }
+    recordMailAdminApiResponse(response, record, options)
+    assert.deepEqual(forwarded.pop(), { ...response, warning: true })
+  }
+
+  for (const [changes, runOptions] of [
+    [{ status: 503, incomplete: false }, options],
+    [{ status: 200, ok: true, incomplete: false }, options],
+    [{ failureKind: 'network' }, options],
+    [{ method: 'POST' }, options],
+    [{ phase: '已发布列表验证' }, options],
+    [{ pageUrl: adminOrigin + '/form-activity/settings' }, options],
+    [{ url: adminOrigin + '/api/be/form/something-else' }, options],
+    [{}, { ...options, environmentCode: 'HK' }],
+  ]) {
+    const response = { ...entry, ...changes }
+    recordMailAdminApiResponse(response, record, runOptions)
+    assert.equal(forwarded.pop(), response)
+  }
 })
 
 test('preserves the existing user email copy and adds the mail test description', t => {

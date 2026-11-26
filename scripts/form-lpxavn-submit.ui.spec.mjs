@@ -2,6 +2,7 @@ import { waitForPageResponsesBeforeNavigation } from './support/page-response-co
 import { choiceStock, assertStockChange, fillChoiceSupplements, assertSupplementPayload,
   readPublicStock, inspectPublicEnhancements } from './support/form-public-enhancements.mjs'
 import { assertGreenContribution } from './support/form-green-contribution.mjs'
+import { assertPublicDesignerContent } from './support/form-designer-rich-content.mjs'
 import { expectedSubmissionScore, assertSubmissionScore } from './support/form-scoring.mjs'
 import { contactFieldIdentities } from './support/submission-detail-fields.mjs'
 // 本次新增提交一致性检查保持注释：
@@ -1055,6 +1056,35 @@ function paginationActionButton(page) {
   return page.locator('.fb-runtime-pagination-buttons > button.fb-runtime-submit-button').last()
 }
 
+async function assertStalePageValidation(page, publicOrigin, formId, input, nextFieldKey) {
+  const original = await input.inputValue()
+  const path = `/f/form/${formId}/submission/validate-page`
+  const matches = url => url.origin === publicOrigin && url.pathname.endsWith(path)
+  const editWhilePending = async route => {
+    try {
+      await input.fill(original + '甲')
+      await input.blur()
+    } finally {
+      await route.fallback()
+    }
+  }
+  await page.route(matches, editWhilePending)
+  try {
+    const validation = await waitForPublicMutation(page, publicOrigin, path,
+      () => clickWhenReady(paginationActionButton(page)), '修改答案期间的旧分页校验')
+    flowExpect(validation.body.data?.valid, '旧答案必须获得真实的成功校验响应').toBe(true)
+    await paginationActionButton(page).waitFor({ state: 'visible' })
+    await flowExpect(paginationActionButton(page), '分页校验应结束').toBeEnabled()
+    await flowExpect(input, '旧校验返回后须仍停留在当前页并保留新答案').toHaveValue(original + '甲')
+    await flowExpect(fieldCard(page, nextFieldKey), '旧响应不得推进到第二页').toBeHidden()
+    await input.fill(original)
+    await input.blur()
+    return { valid: validation.body.data.valid, nextPageVisible: await fieldCard(page, nextFieldKey).isVisible() }
+  } finally {
+    await page.unroute(matches, editWhilePending)
+  }
+}
+
 async function assertFieldError(card, label) {
   const error = card.locator('.fb-runtime-field-error').first()
   await expect(error, `“${label}”应显示字段校验错误`).toBeVisible({
@@ -1133,35 +1163,67 @@ async function assertRuleValidationBlocked(page, publicOrigin, {
   logger,
   pageFieldKeys = PAGE_FIELD_KEYS,
 }) {
-  const responsePromise = page.waitForResponse((response) => {
-    const url = new URL(response.url())
-    return url.origin === publicOrigin
-      && url.pathname.endsWith(pathSuffix)
-      && response.request().method() === 'POST'
-  }, { timeout: scaleTimeout(CLIENT_VALIDATION_SETTLE_TIMEOUT_MS) }).catch(() => null)
-
-  await clickWhenReady(paginationActionButton(page))
   const card = fieldCard(page, key)
-  const hasClientError = await card.locator('.fb-runtime-field-error').first()
-    .waitFor({ state: 'visible', timeout: scaleTimeout(400) })
-    .then(() => true, () => false)
-  const response = hasClientError ? null : await responsePromise
-  if (hasClientError) {
+  const timeout = scaleTimeout(CLIENT_VALIDATION_SETTLE_TIMEOUT_MS)
+  const { promise: responseReceived, resolve: recordResponse } = Promise.withResolvers()
+  let validationRequest
+  const onRequest = (request) => {
+    const url = new URL(request.url())
+    if (!validationRequest && url.origin === publicOrigin
+      && url.pathname.endsWith(pathSuffix) && request.method() === 'POST') {
+      validationRequest = request
+    }
+  }
+  const onResponse = (response) => {
+    if (response.request() === validationRequest) recordResponse({ response })
+  }
+
+  let result
+  let timer
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  try {
+    await clickWhenReady(paginationActionButton(page))
+    let clientBlocked = false
+    const deadline = new Promise(resolve => {
+      // A field error can appear before the same click sends a validation request.
+      timer = setTimeout(() => resolve(clientBlocked && !validationRequest ? { client: true } : null), timeout)
+    })
+    const clientError = card.locator('.fb-runtime-field-error').first().filter({ hasText: /\S+/ })
+    const clientResult = clientError.waitFor({ state: 'visible', timeout }).then(
+      () => {
+        clientBlocked = true
+        return deadline
+      },
+      (error) => {
+        if (error.name !== 'TimeoutError') throw error
+        return deadline
+      },
+    )
+    result = await Promise.race([responseReceived, clientResult, deadline])
+  } finally {
+    clearTimeout(timer)
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+  }
+
+  if (result?.client) {
     await assertFieldError(card, label)
     logger('success', `“${label}”越界值已被客户端规则拦截`)
-  } else {
-    if (!response) {
-      const message = `“${label}”越界值应被客户端或服务端规则拦截`
-      expect(response, message).toBeTruthy()
-    } else {
-      expect(
-        response.ok(),
-        `“${label}”规则校验接口应返回成功 HTTP 状态，实际 ${response.status()}`,
-      ).toBe(true)
-      const body = await response.json().catch(() => null)
-      const businessCode = assertRuleValidationRejected(body, key, label)
+  } else if (result?.response) {
+    const { response } = result
+    expect(
+      response.ok(),
+      `“${label}”规则校验接口应返回成功 HTTP 状态，实际 ${response.status()}`,
+    ).toBe(true)
+    const body = await response.json().catch(() => null)
+    const businessCode = assertRuleValidationRejected(body, key, label)
+    if (response.ok() && Number.isFinite(businessCode) && businessCode !== 0
+      && findNestedProperty(body, 'first_error_item_key') === key) {
       logger('success', `“${label}”越界值已被服务端规则拦截`, { businessCode })
     }
+  } else {
+    expect(result, `“${label}”越界值应被客户端或服务端规则拦截`).toBeTruthy()
   }
   await dismissPublicErrorDialog(page)
   const currentPageCard = fieldCard(page, pageFieldKeys[currentPage - 1][0])
@@ -1230,7 +1292,12 @@ async function assertVisibleSubmissionResult(
   await flowExpect(screen, '提交结果读取失败时必须停止后续流程').toHaveAttribute('data-submit-status', 'success', { timeout })
   if (statusData) {
     await expect(screen.getByRole('heading', { level: 1 }), '结果页标题应与本次提交状态一致').toHaveText(statusData.submission_status_title)
-    await expect(screen.locator('h1 + p'), '结果页副标题应与本次提交状态一致').toHaveText(statusData.submission_status_text)
+    const subtitle = screen.locator('h1 + p')
+    if (Number(statusData.show_submission_status_text) === 2) {
+      await expect(subtitle, '关闭系统反馈提示语后结果页应隐藏副标题').toHaveCount(0)
+    } else {
+      await expect(subtitle, '结果页副标题应与本次提交状态一致').toHaveText(statusData.submission_status_text)
+    }
   }
   if (typeof expectedScore === 'string') {
     await expect(screen.locator('[data-submission-score] > span').last(), '公开结果页应显示本份答卷的精确成绩').toHaveText(expectedScore)
@@ -1252,6 +1319,7 @@ function waitForSubmissionResultRead(page, publicOrigin, formId) {
 
 function assertSuccessfulStatus(data) {
   flowExpect(data?.submission_status, '普通表单提交业务状态必须为成功').toBe('submitted_success')
+  flowExpect([1, 2], '结果接口必须返回有效的系统反馈提示语开关').toContain(data?.show_submission_status_text)
   for (const key of ['submission_status_title', 'submission_status_text']) {
     flowExpect(data?.[key], `提交结果 ${key} 必须包含实际文案`).toMatch(/\S/)
   }
@@ -1267,7 +1335,7 @@ async function assertSubmissionResultRead(response, { formId, submissionId, cred
   flowExpect(Boolean(credential && response.request().headers()['x-form-result-token'] === credential), '结果读取必须使用本次提交签发的临时凭证').toBe(true)
   expect(Object.hasOwn(body.data, 'answers'), '普通结果页不得请求或返回完整答案').toBe(false)
   assertSuccessfulStatus(body.data)
-  for (const key of ['submission_status', 'submission_status_title', 'submission_status_text']) {
+  for (const key of ['submission_status', 'submission_status_title', 'submission_status_text', 'show_submission_status_text']) {
     flowExpect(body.data[key], `结果回读 ${key} 应与本次提交一致`).toBe(postData[key])
   }
   if (expectedScore !== undefined) assertSubmissionScore(body.data.submission, expectedScore, '结果回读')
@@ -1621,6 +1689,7 @@ export async function run({
     })
 
     let completedSubmission
+    let pageValidationChecks
     for (let attempt = 1; attempt <= (submissionQuota ? 2 : 1); attempt += 1) {
       const isQuotaAttempt = attempt === 2
       const data = attempt === 1 ? initialData : createTestData()
@@ -1667,6 +1736,7 @@ export async function run({
         await expect(page.getByText(text, { exact: true }), `页面中应显示填写须知“${text}”`).toBeVisible()
       }
       const pageLocale = await page.locator('html').getAttribute('lang')
+      if (attempt === 1) await assertPublicDesignerContent(page, linkedFormContract?.richContent)
       logger('info', '目标公开表单加载完成，发布脚本契约断言执行完成', {
         title: EXPECTED_FORM_TITLE,
         formId: configuredFormId,
@@ -1691,8 +1761,32 @@ export async function run({
       flowExpect(initialNetworkComplete, '空表校验后，公开页接口或资源必须加载完成后才能重新加载及继续提报').toBe(true)
       logger('info', '公开页接口和资源已加载完成，准备重新加载以清除空表校验状态')
       setAttemptPhase('第 1 页重新加载')
-      await page.reload({ waitUntil: 'domcontentloaded' })
+      const publicForm = publishedConfigBody.data.form
+      const signatoryConfig = publicForm.ext_config?.signatory_list
+      const linkedList = linkedFormContract?.settings?.signatoryList
+      if (linkedList) {
+        expect(Number(signatoryConfig?.enabled ?? 2), '公开页名单开关应与后台发布状态相同').toBe(linkedList.enabled)
+        if (linkedList.enabled === 1) expect(signatoryConfig?.item_keys, '公开配置应保留所选联署字段').toEqual(linkedList.item_keys)
+      }
+      const listEnabled = Number(signatoryConfig?.enabled) === 1
+      const [listResponse] = await Promise.all([
+        listEnabled ? page.waitForResponse(response => {
+          const url = new URL(response.url())
+          return url.origin === publicOrigin && response.request().method() === 'GET'
+            && url.pathname.endsWith(`/f/form/${configuredFormId}/signatory-list`)
+        }, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) }) : null,
+        page.reload({ waitUntil: 'domcontentloaded' }),
+      ])
       await assertCurrentPage(page, 1, PAGE_FIELD_KEYS[0], PAGE_FIELD_LABELS[0], PAGE_CARD_COUNTS[0], logger)
+      const listPanel = page.locator('[data-signatory-list]')
+      if (listEnabled) {
+        await expect(listPanel, '开启联署名单后公开填写页应显示名单').toBeVisible()
+        const list = await listResponse.json()
+        expect(listResponse.ok() && Number(list.code) === 0, '公开名单读取应成功').toBe(true)
+        expect(list.data?.item_keys, '公开名单只返回后台选定的字段').toEqual(signatoryConfig.item_keys)
+      } else {
+        await expect(listPanel, '关闭联署名单后公开填写页应隐藏名单').toHaveCount(0)
+      }
 
       setAttemptPhase('第 1 页填写')
       const username = await assertField(page, FIELD_KEYS.username, '姓名')
@@ -1741,6 +1835,11 @@ export async function run({
         birthday: `${data.birthday.year}-${data.birthday.month}-${data.birthday.day}`,
       })
       setAttemptPhase('第 1 页翻页')
+      if (linkedFormContract?.checkPageValidation && attempt === 1) {
+        const staleResponse = await assertStalePageValidation(page, publicOrigin, configuredFormId,
+          username.locator('input').first(), FIELD_KEYS.input)
+        pageValidationChecks = { staleResponse }
+      }
       await goToNextPage(page, publicOrigin, 1, logger, configuredFormId, PAGE_FIELD_KEYS)
 
       setAttemptPhase('第 2 页填写')
@@ -1972,6 +2071,22 @@ export async function run({
       })
 
       setAttemptPhase('最终提交')
+      if (linkedFormContract?.checkPageValidation && attempt === 1) {
+        await clickWhenReady(fieldGroup.locator('.fb-field-group-add-btn'))
+        await flowExpect(groupInstances, '添加后应出现第二个题组').toHaveCount(2)
+        const requestsBefore = submissionRequestCount
+        await clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button'))
+        const secondGroup = groupInstances.nth(1)
+        const secondName = secondGroup.locator('.fb-runtime-field-group-instance-content > [data-field-key]').first()
+        await flowExpect(secondName.locator('.fb-runtime-field-error'), '第二个题组的姓名应显示必填错误').toBeVisible()
+        await flowExpect(secondName, '页面应定位到第二个题组的首个错误字段').toBeInViewport()
+        await expect(groupInstances.first().locator('.fb-runtime-field-error'), '第一个题组应保持合法').toHaveCount(0)
+        flowExpect(submissionRequestCount, '重复题组必填校验不得创建答卷').toBe(requestsBefore)
+        await clickWhenReady(secondGroup.locator('.fb-runtime-field-group-instance-remove'))
+        await flowExpect(groupInstances, '移除空的第二个题组后恢复原答卷').toHaveCount(1)
+        pageValidationChecks.secondGroup = { invalidField: FIELD_KEYS.groupUsername,
+          remainingInstances: await groupInstances.count(), newSubmissions: submissionRequestCount - requestsBefore }
+      }
       logger('info', '所有题目填写完成，点击“提交”并等待提交接口响应')
       stopPreservingSubmission = await preserveMutationResponseBeforeNavigation(page, {
         origin: publicOrigin, path: `/f/form/${configuredFormId}/submission`,
@@ -2035,6 +2150,9 @@ export async function run({
       flowExpect(/^[a-f0-9]{64}$/.test(String(resultCredential ?? '')), '最终提交必须签发有效的临时结果凭证').toBe(true)
       const postData = submission.body.data
       assertSuccessfulStatus(postData)
+      const expectedStatusText = linkedFormContract?.settings?.systemFeedback?.enabled
+        ?? Number(publicForm.submitted_config?.show_submission_status_text?.enabled ?? 1)
+      expect(postData.show_submission_status_text, '提交接口的系统反馈提示语开关应匹配表单设置').toBe(expectedStatusText)
       const expectedScore = expectedSubmissionScore(enhancements?.choices, requestPayload.answers)
       if (expectedScore !== undefined) assertSubmissionScore(postData, expectedScore, '公开提交')
       const submissionId = responseSubmissionId
@@ -2083,6 +2201,7 @@ export async function run({
         submissionId: submissionId || '响应未返回可识别 ID',
         publicRequestCount,
         pageValidationRequestCount,
+        ...(pageValidationChecks ? { pageValidationChecks } : {}),
         submissionRequestCount,
         assertedAnswerFieldCount: payloadAssertion.answerFieldCount,
         indexedSubmissionFieldCount: payloadAssertion.indexedFieldCount,
@@ -2099,6 +2218,7 @@ export async function run({
         title: EXPECTED_FORM_TITLE,
         submissionId,
         submissionAssertions: { ...createSubmissionAssertions(EXPECTED_FORM_TITLE, data, FIELD_KEYS),
+          attachmentFilename: fixtures.filePath.split(/[\\/]/).pop(),
           ...(expectedScore !== undefined ? { totalScore: expectedScore } : {}),
           ...(enhancements ? { choiceSupplements: Object.fromEntries(Object.keys(choiceSupplements)
             .map(key => [key, { ...requestPayload.answers[key].supplements }])) } : {}) },
@@ -2111,6 +2231,7 @@ export async function run({
         linkedContractUsed: Boolean(linkedFormContract),
         publicRequestCount,
         pageValidationRequestCount,
+        ...(pageValidationChecks ? { pageValidationChecks } : {}),
         submissionRequestCount,
         assertedAnswerFieldCount: payloadAssertion.answerFieldCount,
         authorizationLeakCount: authorizationLeaks.length,

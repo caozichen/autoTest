@@ -34,6 +34,8 @@ const PROBE_RECOVERY_TIMEOUT_MS = 10_000
 const PROBE_RECOVERY_POLL_INTERVAL_MS = 250
 const PROBE_RECOVERY_ACTION_RESERVE_MS = 3_000
 const REQUEST_CONTEXT_DISPOSE_TIMEOUT_MS = 1_000
+const ACTIVE_TARGET_LANGUAGE_CLASS = /(^|\s)target-language-tab--active(\s|$)/
+const TRANSIENT_LANGUAGE_READ_ERROR = /^net::ERR_(?:NETWORK_CHANGED|INTERNET_DISCONNECTED)$/
 const SUPPORTED_LANGUAGES = Object.freeze(['zh_CN', 'zh_HK', 'en_US'])
 const TARGET_LANGUAGES = Object.freeze(['zh_HK', 'en_US'])
 const LANGUAGE_LABELS = Object.freeze({
@@ -401,11 +403,12 @@ function parseRequestPayload(request, label) {
 }
 
 function exactApiResponse(page, method, pathnameSuffix, options = {}) {
-  const { query = {}, timeout = scaleTimeout(ACTION_TIMEOUT_MS), acceptRequest = () => true } = options
+  const { query = {}, timeout = scaleTimeout(ACTION_TIMEOUT_MS), acceptRequest = () => true, checkResponse, signal } = options
   return page.waitForResponse(async (response) => {
     const url = new URL(response.url())
-    if (response.request().method() !== method || !url.pathname.endsWith(pathnameSuffix)) return false
     if (!acceptRequest(response.request())) return false
+    if (checkResponse) await checkResponse(response, url)
+    if (response.request().method() !== method || !url.pathname.endsWith(pathnameSuffix)) return false
     if (!Object.entries(query).every(([key, value]) => url.searchParams.get(key) === String(value))) return false
     // GET headers alone do not mean usable data. A stalled duplicate must not win
     // over a later complete response. Mutations retain their first response.
@@ -416,7 +419,7 @@ function exactApiResponse(page, method, pathnameSuffix, options = {}) {
       } catch { return false }
     }
     return true
-  }, { timeout })
+  }, { timeout, ...(signal ? { signal } : {}) })
 }
 
 async function runActionAndWaitForWatchers(watcherFactories, action = () => undefined) {
@@ -1478,25 +1481,65 @@ async function ensureTargetLanguagesEnabled(page, workspace, formId, logger) {
   return currentWorkspace
 }
 
-async function activateTargetLanguage(page, language) {
+async function clickTargetLanguageCard(card, language, { endpoint, revisionNo, logger, signal } = {}) {
+  if (!endpoint || revisionNo === undefined) {
+    await clickWhenReady(card)
+    return
+  }
+  const page = card.page()
+  const expected = new URL(endpoint)
+  let workspaceRequest
+  let interruption
+  const onRequest = request => {
+    if (request.method() !== 'GET' || !['fetch', 'xhr'].includes(request.resourceType())) return
+    const url = new URL(request.url())
+    if (url.origin === expected.origin && url.pathname === expected.pathname
+      && url.searchParams.get('target_language') === language
+      && url.searchParams.get('revision_no') === String(revisionNo)) {
+      workspaceRequest = request
+      interruption = undefined
+    }
+  }
+  const onRequestFailed = request => {
+    if (request !== workspaceRequest) return
+    const reason = request.failure()?.errorText
+    if (TRANSIENT_LANGUAGE_READ_ERROR.test(reason)) interruption = reason
+  }
+  page.on('request', onRequest)
+  page.on('requestfailed', onRequestFailed)
+  try {
+    await clickWhenReady(card)
+    const activated = await flowExpect(card).toHaveClass(ACTIVE_TARGET_LANGUAGE_CLASS)
+      .then(() => true, () => false)
+    if (activated || !interruption || page.isClosed()) return
+    throwIfRunAborted(signal)
+    if (ACTIVE_TARGET_LANGUAGE_CLASS.test(await card.getAttribute('class') ?? '')) return
+    logger?.('warning', `${language} 翻译工作区读取遇到 ${interruption}，重新切换一次目标语言`)
+    await clickWhenReady(card)
+  } finally {
+    page.off('request', onRequest)
+    page.off('requestfailed', onRequestFailed)
+  }
+}
+
+async function activateTargetLanguage(page, language, readOptions) {
   const languageCard = targetLanguageCard(page, language)
   await expect(languageCard, `多语言编辑器应显示 ${language} 目标语言标签`).toHaveCount(1)
   await flowExpect(languageCard, `多语言编辑器应显示 ${language} 目标语言标签`).toHaveCount(1)
-  const activeClassPattern = /(^|\s)target-language-tab--active(\s|$)/
-  if (activeClassPattern.test(await languageCard.getAttribute('class') ?? '')) {
+  if (ACTIVE_TARGET_LANGUAGE_CLASS.test(await languageCard.getAttribute('class') ?? '')) {
     // A direct URL can mark this tab active before its cached editor data switches.
     const alternateLanguage = TARGET_LANGUAGES.find((candidate) => candidate !== language)
     const alternateCard = targetLanguageCard(page, alternateLanguage)
     await flowExpect(alternateCard, `${language} 同步前必须存在另一目标语言标签`).toHaveCount(1)
-    await clickWhenReady(alternateCard)
+    await clickTargetLanguageCard(alternateCard, alternateLanguage, readOptions)
     await flowExpect(alternateCard, `${language} 同步前应先切换到另一目标语言标签`)
-      .toHaveClass(activeClassPattern)
+      .toHaveClass(ACTIVE_TARGET_LANGUAGE_CLASS)
   }
-  await clickWhenReady(languageCard)
+  await clickTargetLanguageCard(languageCard, language, readOptions)
   await expect(languageCard, `${language} 保存前应是当前选中的目标语言标签`)
-    .toHaveClass(activeClassPattern)
+    .toHaveClass(ACTIVE_TARGET_LANGUAGE_CLASS)
   await flowExpect(languageCard, `${language} 保存前必须是当前选中的目标语言标签`)
-    .toHaveClass(activeClassPattern)
+    .toHaveClass(ACTIVE_TARGET_LANGUAGE_CLASS)
 }
 
 async function navigateToWorkspaceSection(page, workspace, sectionKey) {
@@ -1577,8 +1620,8 @@ async function waitForRenderedTargetText(article, unit, language) {
     .toHaveValue(unit.translated_text)
 }
 
-async function assertTranslationEditorMatchesWorkspace(page, workspace, language, logger) {
-  await activateTargetLanguage(page, language)
+async function assertTranslationEditorMatchesWorkspace(page, workspace, language, logger, readOptions) {
+  await activateTargetLanguage(page, language, readOptions)
   const navItems = page.locator('.section-nav__item')
   expect(await navItems.count(), `${language} 结构导航项数量应与接口 sections 一致`)
     .toBe(workspace.sections.length)
@@ -1770,15 +1813,40 @@ async function loadPersistedWorkspace(page, translationUrl, formId, language, ex
   url.searchParams.set('target_language', language)
   url.searchParams.set('revision_no', String(expectedRevision))
   await beforeNavigation()
-  const [response] = await runActionAndWaitForApiResponses(page, {
-    method: 'GET',
-    pathnameSuffix: `/be/form/${formId}/translation`,
-    options: {
-      query: { target_language: language, revision_no: expectedRevision },
-      afterNavigation: true,
-      timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS),
-    },
-  }, () => page.goto(url.toString(), { waitUntil: 'domcontentloaded' }))
+  const responseWait = new AbortController()
+  let response
+  try {
+    [response] = await runActionAndWaitForApiResponses(page, {
+      method: 'GET',
+      pathnameSuffix: `/be/form/${formId}/translation`,
+      options: {
+        query: { target_language: language, revision_no: expectedRevision },
+        afterNavigation: true,
+        timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS),
+        signal: responseWait.signal,
+        // A rejected dictionary bootstrap can leave the workspace GET unsent.
+        checkResponse: async (candidate, endpoint) => {
+          if (endpoint.origin !== url.origin || endpoint.pathname !== '/api/base/dict/tree') return
+          const request = candidate.request()
+          if (request.method() !== 'GET') return
+          let body
+          try {
+            if (request.frame() !== page.mainFrame()) return
+            body = await candidate.json()
+          } catch {
+            return
+          }
+          const rawCode = body?.code
+          const code = typeof rawCode === 'string' && rawCode.trim() ? Number(rawCode) : rawCode
+          if (!Number.isFinite(code) || code === 0) return
+          const message = typeof body.message === 'string' && body.message.trim() ? `，${body.message.trim().slice(0, 1000)}` : ''
+          throw new Error(`${language} 翻译工作区初始化失败，GET ${endpoint.pathname} 返回业务码 ${code}${message}`)
+        },
+      },
+    }, () => page.goto(url.toString(), { waitUntil: 'domcontentloaded' }))
+  } finally {
+    responseWait.abort()
+  }
   const outcome = await inspectBusinessResponse(response, `${language} 翻译保存后回读`)
   return { outcome, url: url.toString() }
 }
@@ -1787,9 +1855,9 @@ function workspaceUnitByKey(payload, unitKey) {
   return normalizeWorkspace(payload).units.find((unit) => unit.unit_key === unitKey)
 }
 
-async function fillTranslationUnit(page, language, workspace, unit, value) {
+async function fillTranslationUnit(page, language, workspace, unit, value, readOptions) {
   await navigateToWorkspaceSection(page, workspace, unit.section_key)
-  await activateTargetLanguage(page, language)
+  await activateTargetLanguage(page, language, readOptions)
   const article = page.locator(
     `article.translation-unit[id="translation-unit-${unit.unit_key.replace(/["\\]/g, '\\$&')}"]`,
   )
@@ -1804,8 +1872,8 @@ async function fillTranslationUnit(page, language, workspace, unit, value) {
   await flowExpect(editor, `${unit.field_path} 编辑器必须回显待保存值`).toHaveValue(value)
 }
 
-async function saveTranslationValue(page, formId, language, workspace, unit, value, label) {
-  await fillTranslationUnit(page, language, workspace, unit, value)
+async function saveTranslationValue(page, formId, language, workspace, unit, value, label, readOptions) {
+  await fillTranslationUnit(page, language, workspace, unit, value, readOptions)
   const saveButton = page.getByRole('button', { name: /^(保存|储存|儲存|Save)$/ })
   await expect(saveButton, `${language} 翻译页面应显示保存按钮`).toBeVisible()
   await flowExpect(saveButton, `${language} 产生译文改动后保存按钮必须可用`).toBeEnabled()
@@ -2073,6 +2141,7 @@ async function assertSaveRoundTrip(
   workspace,
   logger,
   beforeNavigation,
+  readOptions,
 ) {
   const unit = workspace.units.find((candidate) => (
     candidate.field_path === 'form.title'
@@ -2102,6 +2171,7 @@ async function assertSaveRoundTrip(
       unit,
       probeValue,
       `${language} 可逆探针保存`,
+      readOptions,
     )
     probeSaveConfirmed = true
     const probeRead = await loadPersistedWorkspace(
@@ -2124,6 +2194,7 @@ async function assertSaveRoundTrip(
       persistedProbe,
       originalValue,
       `${language} 原译文恢复保存`,
+      readOptions,
     )
   } catch (error) {
     primaryError = error
@@ -3031,7 +3102,8 @@ export async function run({
         flowExpect(structureDifferences, `${language} 与繁体中文的工作区结构必须一致，才能保存发布`)
           .toEqual([])
       }
-      await assertTranslationEditorMatchesWorkspace(page, workspace, language, logger)
+      const readOptions = { endpoint: translationApiUrl(apiBaseUrl, formId), revisionNo: workspace.revision_no, logger, signal }
+      await assertTranslationEditorMatchesWorkspace(page, workspace, language, logger, readOptions)
       const secondRead = await assertSaveRoundTrip(
         page,
         translationUrl,
@@ -3042,6 +3114,7 @@ export async function run({
         workspace,
         logger,
         beforeAdminNavigation,
+        readOptions,
       )
       const reloadedWorkspace = assertTranslationWorkspace(secondRead.outcome.body, {
         label: `${language} 保存后第二次独立回读`,
@@ -3426,6 +3499,7 @@ export {
   translationStructureIssues,
   languageCodeForDisplayLabel,
   languageLabelPattern,
+  loadPersistedWorkspace,
   navigationRequestPage,
   normalizeTranslationWorkspace,
   normalizeWorkspace,

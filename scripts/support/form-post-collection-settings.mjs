@@ -8,6 +8,7 @@ import { withAgreementLocaleCompatibility } from './form-agreement-locale.mjs'
 import { openFormSettingsMenu, openFormSettingsStep, reloadSavedFormPage } from './form-navigation.mjs'
 import { configureEnhancedMessageSettings, assertEnhancedSettingsPersistence } from './form-enhanced-settings.mjs'
 import { warnFixedCopy } from './admin-locale.mjs'
+import { configureSignatoryList, configureSystemFeedback, assertSignatoryAndFeedbackSettings } from './form-signatory-settings.mjs'
 
 const CONFIRM = /^(确认|確定|確認|确定|Confirm)$/i
 
@@ -77,6 +78,7 @@ export function assertAgreementPersistence(actual, submitted, label = '用户协
 }
 
 export function assertStoredSettings(form, settings, { published = false, notificationTemplates } = {}) {
+  assertSignatoryAndFeedbackSettings(form, settings)
   if (settings.enhancements) assertEnhancedSettingsPersistence(form, settings.enhancements,
     published ? '发布后增强设置回读' : '草稿增强设置回读')
   if (settings.channel) {
@@ -205,7 +207,7 @@ export async function openFeedbackEditor(page, logger) {
     { 'zh-CN': '启用自定义反馈', 'zh-HK': '啟用自訂回饋', 'en-US': 'Enable custom feedback' })
   await setSwitch(toggle, true, '自定义反馈')
   const section = header.locator('..')
-  const editorRoot = section.locator('.message-custom-feedback__editor')
+  const editorRoot = section.locator('.notification-email-template-editor, .message-custom-feedback__editor')
   const edit = section.getByRole('button').filter({ has: page.locator('svg.lucide-square-pen') })
     .or(section.getByRole('button', { name: /^(编辑(?:自定义反馈内容)?|編輯(?:自訂[反回]饋內容)?|Edit(?: custom feedback content)?)$/i }))
   await flowExpect(editorRoot.or(edit).filter({ visible: true }).first(), '自定义反馈应显示编辑器或编辑入口').toBeVisible()
@@ -236,9 +238,13 @@ export async function configureFeedback({ page, formId, content, imagePath, uplo
   await editor.press('Enter')
   await uploadImage(page, imageInput, imagePath, { label: '自定义反馈图片' })
   await flowExpect(editor.locator('img').last(), '自定义反馈上传图片应显示').toBeVisible()
-  const image = await editor.locator('img').last().evaluate(element => ({
-    src: element.getAttribute('src'), alt: element.getAttribute('alt'), uploadId: element.getAttribute('data-upload-id'),
-  }))
+  const idAttribute = await editorRoot.evaluate(root => root.matches('.notification-email-template-editor')
+    ? 'data-file-id' : 'data-upload-id')
+  const uploadedImage = editor.locator('img').last()
+  await flowExpect(uploadedImage, '反馈图片应带有服务器分配的文件标识').toHaveAttribute(idAttribute, /\S+/)
+  const image = await uploadedImage.evaluate((element, attribute) => ({
+    src: element.getAttribute('src'), alt: element.getAttribute('alt'), fileId: element.getAttribute(attribute),
+  }), idAttribute)
   await editor.blur()
   const payload = await confirmConfig({ page, formId, container: section, label: '保存自定义反馈', inspectBusinessResponse })
   const savedParameters = payload.notification_config?.customized_feedback
@@ -255,12 +261,12 @@ export async function configureFeedback({ page, formId, content, imagePath, uplo
     return { actual: normalized(saved), expected: normalized(expected) }
   }, { saved: savedParameters?.body ?? '', expected: textBody })
   expect(textComparison.actual, '自定义反馈应完整保存全部文字、列表、链接和样式').toBe(textComparison.expected)
-  const savedImages = await page.evaluate(html => {
+  const savedImages = await page.evaluate(({ html, idAttribute }) => {
     const document = new DOMParser().parseFromString(html, 'text/html')
     return [...document.querySelectorAll('img')].map(element => ({
-      src: element.getAttribute('src'), alt: element.getAttribute('alt'), uploadId: element.getAttribute('data-upload-id'),
+      src: element.getAttribute('src'), alt: element.getAttribute('alt'), fileId: element.getAttribute(idAttribute),
     }))
-  }, savedParameters?.body ?? '')
+  }, { html: savedParameters?.body ?? '', idAttribute })
   expect(savedImages, '自定义反馈应保存本次上传的图片及上传标识').toEqual([image])
   flowExpect(textComparison.actual, '自定义反馈正文必须完整保存').toBe(textComparison.expected)
   flowExpect(savedImages, '自定义反馈图片必须完整保存').toEqual([image])
@@ -307,7 +313,7 @@ export async function configurePostCollectionSettings({
   page, formId, title, siteBaseUrl, logger, artifactWriter, imagePath,
   uploadImage, inspectBusinessResponse, readForm, setPhase,
   enhancementItems, enhancementChoices,
-}, { assertClassificationTagOptionsAvailable } = {}) {
+}, { assertClassificationTagOptionsAvailable, signatoryEnabled = true, systemFeedbackEnabled = false } = {}) {
   const content = createFormSettingsContent({ title, formId, siteBaseUrl })
   const args = { page, formId, logger, inspectBusinessResponse, readForm }
   setPhase('填报数量限制')
@@ -330,6 +336,9 @@ export async function configurePostCollectionSettings({
     formId, logger, label: '进入消息及触达',
   })
   const automationNotification = await configureAutomationNotification({ page, formId, content: content.automationNotification, logger, readForm })
+  setPhase('联署名单与系统反馈提示语')
+  const signatoryList = await configureSignatoryList(args, enhancementItems, signatoryEnabled ? 1 : 2)
+  const systemFeedback = await configureSystemFeedback(args, systemFeedbackEnabled ? 1 : 2)
   const feedback = await configureFeedback({ ...args, content: content.feedback, imagePath, uploadImage })
   const promotion = await configurePromotion({ ...args, content: content.promotion })
   setPhase('结果展示、查询及查看二维码')
@@ -338,7 +347,8 @@ export async function configurePostCollectionSettings({
   setPhase('创建分享渠道')
   const channel = await createFormShareChannel({ page, formId, channelName: content.channelName, logger })
   const settings = { schemaVersion: 1, runMarker: content.runMarker, environment: content.environment,
-    channel, submissionQuota, agreement, classificationTags, managerNotification, automationNotification, feedback, promotion, enhancements }
+    channel, submissionQuota, agreement, classificationTags, managerNotification, automationNotification, feedback, promotion, enhancements,
+    signatoryList, systemFeedback }
   assertStoredSettings(await readForm(), settings)
   if (artifactWriter) await artifactWriter.writeFile('form-settings.json', JSON.stringify(settings, null, 2), {
     encoding: 'utf8', type: 'attachment', mimeType: 'application/json',

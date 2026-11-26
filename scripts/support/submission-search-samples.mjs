@@ -4,6 +4,12 @@ import { resolveAdminLocale } from './admin-locale.mjs'
 import { attachNetworkObserver } from './api-response-recorder.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './ui-readiness.mjs'
 
+const OPTIONAL_ASSISTANT_IMAGE_URL = 'https://file.lingxi.com.hk/custom/ai-assistant.png'
+
+function isOptionalAssistantImage({ url, resourceType }) {
+  return resourceType === 'image' && String(url) === OPTIONAL_ASSISTANT_IMAGE_URL
+}
+
 export function parseSearchSamples(value) {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -113,8 +119,22 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
   const adminOrigin = new URL(siteBaseUrl).origin
   if (new URL(apiBaseUrl).origin !== adminOrigin) throw new Error('备注准备的后台 Web 与 API 必须同源')
   const context = await browser.newContext({ ignoreHTTPSErrors, viewport: { width: 1440, height: 1000 }, locale: resolveAdminLocale(variables) })
-  const observer = attachNetworkObserver(context, { initialPhase: '准备本次答卷检索样本',
-    onApiResponse: recordApiResponse, onResourceResponse: recordResourceResponse })
+  const observer = attachNetworkObserver(context, {
+    initialPhase: '准备本次答卷检索样本',
+    onApiResponse: recordApiResponse,
+    onResourceResponse: entry => {
+      if (isOptionalAssistantImage(entry) && entry.status < 400 && (!entry.ok || entry.ignored || entry.incomplete)) {
+        recordResourceResponse?.({ ...entry, ok: false, ignored: false, warning: true })
+        return
+      }
+      recordResourceResponse?.(entry)
+    },
+  })
+  const requiredResponses = {
+    timeoutMs: scaleTimeout(45_000),
+    signal,
+    shouldWaitFor: request => !isOptionalAssistantImage(request),
+  }
   const writes = []
   const authViolations = []
   context.on('request', request => {
@@ -156,11 +176,11 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
     requireExpect(response.request().postDataJSON()?.remark, '备注保存请求必须包含本次完整备注').toBe(searchSamples.remark)
     await readBusiness(response, '保存本次检索备注')
     await requireExpect(page.locator('.reply-remark__content').filter({ hasText: searchSamples.remark }), '保存后备注必须可见').toHaveText(searchSamples.remark)
-    requireExpect(await observer.waitForIdle({ timeoutMs: scaleTimeout(45_000), signal }), '刷新备注前所有响应正文必须完成').toBe(true)
+    requireExpect(await observer.waitForIdle(requiredResponses), '刷新备注前必要响应正文必须完成').toBe(true)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForUiReady(page)
     await assertPersistedSearchSamples(page, { apiBaseUrl, formId, submissionId, searchSamples })
-    requireExpect(await observer.waitForIdle({ timeoutMs: scaleTimeout(45_000), signal }), '备注独立回读及资源必须完成').toBe(true)
+    requireExpect(await observer.waitForIdle(requiredResponses), '备注独立回读及必要资源必须完成').toBe(true)
     requireExpect(authViolations, '备注准备的后台请求必须携带环境 Token，且不得向其他域名泄漏').toEqual([])
     requireExpect(writes, '检索样本准备只能保存一次当前答卷备注，不得产生其他业务写入').toEqual([
       `POST ${new URL(apiBaseUrl).pathname.replace(/\/+$/, '')}${endpoint}`,

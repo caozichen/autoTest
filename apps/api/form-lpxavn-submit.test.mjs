@@ -548,7 +548,43 @@ test('checks the native email format boundary and restores a valid value before 
   }
 })
 
-test('records an unexpectedly accepted invalid email and continues checking page state', async () => {
+test('recognizes delayed client-side numeric validation without a server response', async (t) => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent(`
+    <div class="fb-runtime-field-card" data-item-key="number_test">
+      <input value="100.01">
+      <div class="fb-runtime-field-error"></div>
+    </div>
+    <div class="fb-runtime-pagination-buttons">
+      <button class="fb-runtime-submit-button" type="button">下一页</button>
+    </div>
+    <div class="fb-runtime-field-card" data-item-key="signature_test" hidden></div>
+    <script>
+      document.querySelector('button').onclick = () => setTimeout(() => {
+        document.querySelector('.fb-runtime-field-error').textContent = '数字不能大于 100'
+      }, 800)
+    </script>
+  `)
+  const assertions = []
+  const logs = []
+  await runWithAssertionRecorder('form-lpxavn-submit', (assertion) => assertions.push(assertion),
+    () => assertRuleValidationBlocked(page, 'https://public.example.test', {
+      currentPage: 2,
+      key: 'number_test',
+      label: '数字 100.01 越过上边界',
+      formId: 'test-form',
+      pageFieldKeys: [['username_test'], ['number_test'], ['signature_test']],
+      logger: (_level, message) => logs.push(message),
+    }))
+
+  assert.deepEqual(assertions.filter((assertion) => assertion.status === 'failed'), [])
+  assert.deepEqual(logs, ['“数字 100.01 越过上边界”越界值已被客户端规则拦截'])
+  assert.ok(assertions.some((assertion) => assertion.name.includes('校验失败后应停留在第 2 页')))
+})
+
+test('records an unexpectedly accepted invalid email even when a client error is visible', async () => {
   const browser = await launchGoogleChrome()
   try {
     const page = await browser.newPage()
@@ -556,6 +592,7 @@ test('records an unexpectedly accepted invalid email and continues checking page
       const request = route.request()
       const url = new URL(request.url())
       if (request.method() === 'POST' && url.pathname.endsWith('/submission/validate-page')) {
+        await new Promise(resolve => setTimeout(resolve, 800))
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -570,7 +607,10 @@ test('records an unexpectedly accepted invalid email and continues checking page
           <main>
             <section id="page-1">
               <div class="fb-runtime-field-card" data-item-key="username_test"><input></div>
-              <div class="fb-runtime-field-card" data-item-key="email_test"><input value="invalid-email"></div>
+              <div class="fb-runtime-field-card" data-item-key="email_test">
+                <input value="invalid-email">
+                <div class="fb-runtime-field-error"></div>
+              </div>
               <div class="fb-runtime-pagination-buttons">
                 <button class="fb-runtime-submit-button" type="button">下一页</button>
               </div>
@@ -581,6 +621,8 @@ test('records an unexpectedly accepted invalid email and continues checking page
           </main>
           <script>
             document.querySelector('.fb-runtime-submit-button').addEventListener('click', async () => {
+              document.querySelector('.fb-runtime-field-error').textContent = '邮箱格式错误'
+              await new Promise(resolve => setTimeout(resolve, 500))
               const response = await fetch('/f/form/test-form/submission/validate-page', { method: 'POST' })
               const body = await response.json()
               if (Number(body.code) === 0) {
@@ -979,7 +1021,7 @@ test('requires the result API to match this POST identity and credential without
     ok: () => true, json: async () => ({ code, data }),
     request: () => ({ headers: () => ({ 'x-form-result-token': supplied }) }),
   })
-  const postData = { submission_status: 'submitted_success', submission_status_title: '提交成功', submission_status_text: '已收到本次填报。' }
+  const postData = { submission_status: 'submitted_success', submission_status_title: '提交成功', submission_status_text: '已收到本次填报。', show_submission_status_text: 1 }
   const data = { ...postData, submission: { id: 'submission-123', form_id: FORM_ID, revision_no: 1 }, participants: [] }
   const expected = { formId: FORM_ID, submissionId: 'submission-123', credential, postData }
   assert.deepEqual(await assertSubmissionResultRead(response(data), expected), data)
@@ -988,6 +1030,8 @@ test('requires the result API to match this POST identity and credential without
   await assert.rejects(() => assertSubmissionResultRead(response(data, 0, 'bad-token'), expected), /本次提交签发/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status: 'pending_approval' }), expected), /业务状态必须为成功/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status_text: '错误状态说明' }), expected), /与本次提交一致/)
+  await assert.rejects(() => assertSubmissionResultRead(response({ ...data, show_submission_status_text: 2 }), expected), /与本次提交一致/)
+  await assert.rejects(() => assertSubmissionResultRead(response({ ...data, show_submission_status_text: null }), expected), /有效的系统反馈提示语开关/)
   const records = []
   await runWithAssertionRecorder('form-lpxavn-submit', entry => records.push(entry),
     () => assertSubmissionResultRead(response(data), expected))

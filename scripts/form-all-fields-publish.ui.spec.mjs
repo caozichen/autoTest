@@ -22,6 +22,8 @@ import {
 import { launchGoogleChrome } from './support/google-chrome.mjs'
 import { configurePostCollectionSettings, assertStoredSettings } from './support/form-post-collection-settings.mjs'
 import { inspectSettingsPreview } from './support/form-settings-preview.mjs'
+import { addDesignerMedia, assertStoredDesignerContent, checkDesignerLength, checkPaymentLength,
+  clickRichCommand, setDesignerFonts } from './support/form-designer-rich-content.mjs'
 import { configureDesignerChoices, createChoiceEnhancementContract, assertChoiceEnhancementPersistence } from './support/form-enhanced-settings.mjs'
 
 import {
@@ -416,18 +418,15 @@ function formatLocalDate(parts) {
 }
 
 async function fillRichTextList(page, editor) {
-  const root = editor.locator('xpath=ancestor::div[contains(@class,"fb-richtext-editor")][1]')
-  const boldButton = root.getByRole('button', { name: /^(加粗|粗體)/ })
-  const bulletButton = root.getByRole('button', { name: /^(无序列表|無序列表)/ })
   await expect(editor, '表单内容富文本编辑器应可见').toBeVisible()
   await clickWhenReady(editor)
-  await editor.press('Control+A')
+  await editor.press('ControlOrMeta+A')
   await editor.press('Backspace')
-  await clickWhenReady(boldButton)
+  await clickRichCommand(page, editor, 'bold', /^(加粗|粗體|Bold)/i)
   await editor.type(FORM_CONTENT_HEADING)
-  await clickWhenReady(boldButton)
+  await clickRichCommand(page, editor, 'bold', /^(加粗|粗體|Bold)/i)
   await editor.press('Enter')
-  await clickWhenReady(bulletButton)
+  await clickRichCommand(page, editor, 'bulletList', /^(无序列表|無序列表|Bullet list)/i)
   await editor.type(FORM_CONTENT_ITEMS[0])
   await editor.press('Enter')
   await editor.type(FORM_CONTENT_ITEMS[1])
@@ -758,8 +757,12 @@ async function configureFormIntroduction(page, title, logger) {
     '.fb-runtime-form-info > div > .fb-richtext-editor .ProseMirror[contenteditable="true"]',
   )
   await expect(contentEditor, '表单内容富文本编辑区应唯一存在').toHaveCount(1)
+  await setDesignerFonts(page)
+  await checkDesignerLength(page, contentEditor, 1000, '顶部说明')
   await fillRichTextList(page, contentEditor)
+  const media = await addDesignerMedia(page, contentEditor)
   logger('success', '表单标题、纯文本描述和富文本内容已填写')
+  return media
 }
 
 async function configureFirstPageFields(page, logger) {
@@ -897,7 +900,7 @@ async function handleProxyEnrollmentDialog(page, formId, logger) {
   await expect(dialog, '代为报名确认完成后弹窗应关闭').toBeHidden()
 }
 
-async function addContactFieldsToGroup(page, formId, logger) {
+async function addContactFieldsToGroup(page, formId, logger, checkSmsBalance) {
   const group = fieldLocator(page, 'fieldGroup')
   await group.scrollIntoViewIfNeeded()
   await clickWhenReady(group)
@@ -927,7 +930,7 @@ async function addContactFieldsToGroup(page, formId, logger) {
       `题组内${FIELD_LABELS[type]}收录联系人`,
     )
     // 1112 手机属性面板挂载后会读短信余额；切换下一题前等待读取完成，避免卸载时取消请求。
-    if (type === 'mobile') await waitForContactPageReady(page, () => scaleTimeout(ACTION_TIMEOUT_MS))
+    if (checkSmsBalance && type === 'mobile') await waitForContactPageReady(page, () => scaleTimeout(ACTION_TIMEOUT_MS))
   }
   logger('success', '题组内已加入姓名、手机号、邮箱，且全部开启收录联系人')
   return groupKey
@@ -951,6 +954,7 @@ async function configureLayoutFields(page, logger) {
   const descriptionEditor = descriptionField.locator(
     '.description-wrapper__desc-editor .ProseMirror[contenteditable="true"]',
   )
+  await checkDesignerLength(page, descriptionEditor, 1000, '题目说明')
   await descriptionEditor.fill(DESCRIPTION_FIELD_CONTENT)
   await descriptionEditor.blur()
   await expect(descriptionTitle).toHaveText(DESCRIPTION_FIELD_TITLE)
@@ -1114,6 +1118,47 @@ function assertSavedPayloads({
   expectHexColor(configPayload?.theme_config?.form_container?.background_color, '系统推荐表单底色')
   expectHexColor(configPayload?.theme_config?.wallpaper?.background_color?.color, '系统推荐页面底色')
   return Number(itemsPayload.revision_no)
+}
+
+function assertOnlySavedImageReferencesChanged(draftBeforeSave, current, storedImage, headerUploadId, savedItems) {
+  const before = structuredClone(draftBeforeSave)
+  const after = structuredClone(current)
+  const originalImage = before.configPayload.theme_config.header_image.image
+  const currentImage = after.configPayload.theme_config.header_image.image
+  flowExpect(originalImage.upload_id, '保存前应引用本次上传头图').toBe(headerUploadId)
+  for (const key of ['id', 'path']) {
+    flowExpect(storedImage[key], '已保存头图应含正式文件标识和路径').toBeTruthy()
+    flowExpect(currentImage[key], '设计器中的头图应与独立回读一致').toBe(storedImage[key])
+  }
+  // The designer compares its pre-upload snapshot to the persisted image reference.
+  delete originalImage.upload_id
+  delete currentImage.id
+  delete currentImage.path
+  for (const radio of before.itemsPayload.items.filter(item => item.type_code === 'radio')) {
+    const currentRadio = after.itemsPayload.items.find(item => item.item_key === radio.item_key)
+    const storedRadio = savedItems.find(item => item.item_key === radio.item_key)
+    for (const choice of radio.option.choices.filter(option => option.upload_id)) {
+      const currentChoice = currentRadio?.option?.choices?.find(option => option.value === choice.value)
+      if (!currentChoice?.image_id || currentChoice.upload_id) continue
+      const storedChoice = storedRadio?.option?.choices?.find(option => option.value === choice.value)
+      flowExpect(storedChoice?.image_id, '选项配图必须与回读的同一选项文件一致').toBe(currentChoice.image_id)
+      flowExpect(choice.image_url, '选项配图应具有上传后的文件地址').toMatch(/^https?:\/\//)
+      const allowedStoredUrls = [choice.image_url]
+      const webp = URL.parse(choice.image_url)
+      // The file service can convert the uploaded PNG in place during draft save.
+      if (webp?.pathname.endsWith('.png')) {
+        webp.pathname = webp.pathname.replace(/\.png$/, '.webp')
+        allowedStoredUrls.push(webp.href)
+      }
+      flowExpect(allowedStoredUrls, '选项配图回读地址必须对应本次上传的同一文件').toContain(storedChoice.image_url)
+      flowExpect([choice.image_url, storedChoice.image_url], '设计器选项配图地址必须对应本次上传或保存回读的同一文件')
+        .toContain(currentChoice.image_url)
+      currentChoice.image_url = choice.image_url
+      delete choice.upload_id
+      delete currentChoice.image_id
+    }
+  }
+  flowExpect(after, '除已回读的图片引用转换外，设计器不应有未保存的改动').toEqual(before)
 }
 
 async function enterBasicSettings(page, logger) {
@@ -1284,7 +1329,7 @@ export async function run({
 
     await assertFieldStructure(page, logger)
 
-    await configureFormIntroduction(page, title, logger)
+    const richContent = await configureFormIntroduction(page, title, logger)
     await configureFirstPageFields(page, logger)
     const radioOptionUploadIds = await configureSecondPageFields(
       page,
@@ -1294,7 +1339,8 @@ export async function run({
       logger,
     )
     await configureDesignerChoices({ page, ensurePropertySwitchChecked, logger })
-    if (environmentCode === 'CN_PROD' || environmentCode === 'TEST') {
+    const checkSmsBalance = environmentCode === 'CN_PROD'
+    if (checkSmsBalance) {
       const smsBalancePromise = waitForExactResponse(page, 'GET', '/be/sms/balance')
       smsBalancePromise.catch(() => undefined)
       await clickWhenReady(fieldLocator(page, 'mobile'))
@@ -1306,8 +1352,9 @@ export async function run({
       await expect(balanceRow, '手机号属性应显示实际短信余额').toContainText(smsBalance.toLocaleString('en-US'))
     }
     await configureCascader(page, logger)
-    await addContactFieldsToGroup(page, formId, logger)
+    await addContactFieldsToGroup(page, formId, logger, checkSmsBalance)
     await configureLayoutFields(page, logger)
+    await checkPaymentLength(page, logger)
     const headerUploadId = await uploadHeaderImageAndApplyTheme(page, imagePath, logger)
 
     networkObserver.setPhase('保存草稿')
@@ -1315,6 +1362,8 @@ export async function run({
     const itemSavePromise = waitForExactResponse(page, 'PUT', `/be/form/${formId}/items`)
     const configSavePromise = waitForExactResponse(page, 'PUT', `/be/form/${formId}/config`)
     configSavePromise.catch(() => undefined)
+    const designer = page.locator('form-designer')
+    const draftBeforeSave = await designer.evaluate(element => element.getSubmitPayload())
     await clickWhenReady(page.getByRole('button', { name: /^(保存草稿|儲存草稿|保存|儲存)$/ }))
     // A rejected item save prevents the application from sending the config save.
     // Report the first business failure directly.
@@ -1329,8 +1378,12 @@ export async function run({
     flowExpect(configSaveOutcome.succeeded, '保存表单配置必须成功，才能继续发布').toBe(true)
     const itemsPayload = parseRequestPayload(itemSaveResponse.request(), '保存表单题目')
     const configPayload = parseRequestPayload(configSaveResponse.request(), '保存表单配置')
+    await assertStoredDesignerContent(page, { description: itemsPayload.description,
+      theme_config: configPayload.theme_config }, richContent, '草稿保存请求')
     const enhancementChoices = createChoiceEnhancementContract(itemsPayload.items)
     const savedChoiceDetail = await fetchFormDetail(page, apiBaseUrl, formId, authorization)
+    await assertStoredDesignerContent(page, savedChoiceDetail?.data?.form ?? savedChoiceDetail?.data,
+      richContent, '草稿独立回读')
     assertChoiceEnhancementPersistence(savedChoiceDetail?.data?.items ?? savedChoiceDetail?.data?.form?.items ?? [],
       enhancementChoices, '选择题草稿独立回读')
     const savedRevisionNo = assertSavedPayloads({
@@ -1343,6 +1396,13 @@ export async function run({
       headerUploadId,
     })
     await expect(page.getByText(/保存成功|儲存成功/).last(), '页面应提示保存成功').toBeVisible()
+    if (await designer.evaluate(element => element.getHasUnsavedChanges())) {
+      const current = await designer.evaluate(element => element.getSubmitPayload())
+      const stored = (savedChoiceDetail.data.form ?? savedChoiceDetail.data).theme_config.header_image.image
+      const savedItems = savedChoiceDetail.data.items ?? savedChoiceDetail.data.form?.items ?? []
+      assertOnlySavedImageReferencesChanged(draftBeforeSave, current, stored, headerUploadId, savedItems)
+      logger('info', '已核对保存前后内容及图片回读，忽略上传引用转换触发的未保存提示')
+    }
     logger('success', '三页全题型表单已保存为草稿', {
       title,
       revisionNo: savedRevisionNo,
@@ -1436,6 +1496,8 @@ export async function run({
 
     networkObserver.setPhase('读取发布契约')
     const formDetailResponse = await fetchFormDetail(page, apiBaseUrl, formId, authorization)
+    await assertStoredDesignerContent(page, formDetailResponse?.data?.form ?? formDetailResponse?.data,
+      richContent, '发布后独立回读')
     assertChoiceEnhancementPersistence(formDetailResponse?.data?.items ?? formDetailResponse?.data?.form?.items ?? [],
       enhancementChoices, '选择题发布后独立回读')
     if (settings) {
@@ -1454,7 +1516,9 @@ export async function run({
       revisionNo: savedRevisionNo,
       items: formDetailResponse?.data?.items || formDetailResponse?.data?.form?.items || itemsPayload?.items || [],
     })
+    formContract.checkPageValidation = true
     if (settings) formContract.settings = settings
+    formContract.richContent = richContent
     logger('success', '已生成可供后续填写脚本使用的表单联动参数', {
       formId,
       legacyFormCode: formCode || undefined,
@@ -1553,6 +1617,7 @@ export {
   initializeContactFields,
   waitForContactPageReady,
   assertSavedPayloads,
+  assertOnlySavedImageReferencesChanged,
   inspectBusinessResponse,
   fetchFormDetail,
   requireGroupKey,

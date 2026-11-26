@@ -58,6 +58,19 @@ export async function configureDesignerChoices({ page, ensurePropertySwitchCheck
     }
     await clickWhenReady(dialog.getByRole('button', { name: /^(保存|儲存)$/ }))
     await flowExpect(dialog, '确认计分配置后弹窗关闭').toBeHidden()
+    const triggers = card.locator('[data-option-score-trigger]')
+    await flowExpect(triggers, '画布仅为普通选项显示分值入口').toHaveCount(count)
+    for (const [index, score] of OPTION_SCORES[type].entries()) {
+      await expect(triggers.nth(index), '画布应显示已保存的两位小数').toContainText(score)
+    }
+    await clickWhenReady(triggers.nth(1))
+    const target = dialog.locator('[data-option-score-value] input').nth(1)
+    await flowExpect(target, '从第二个选项进入应聚焦对应的分值输入框').toBeFocused()
+    await target.fill('')
+    await clickWhenReady(dialog.getByRole('button', { name: /^(保存|儲存)$/ }))
+    await flowExpect(target, '无效分数应定位到当前选项').toHaveAttribute('aria-invalid', 'true')
+    await clickWhenReady(dialog.getByRole('button', { name: /^(取消|Cancel)$/i }))
+    await expect(triggers.nth(1), '取消无效编辑应保留原分数').toContainText(OPTION_SCORES[type][1])
   }
   logger('success', '原有三类选择题已通过 UI 设置普通选项名额 9，单选及多选全部启用补充信息')
 }
