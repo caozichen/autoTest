@@ -3,6 +3,22 @@ import { expect as flowExpect } from './environment-timeouts.mjs'
 
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+export function buildAdminApiPath(apiPathPrefix, resourcePath) {
+  const normalizedPrefix = String(apiPathPrefix || '').replace(/^\/+|\/+$/g, '')
+  const normalizedResourcePath = String(resourcePath || '').replace(/^\/+/, '')
+  return `${normalizedPrefix ? `/${normalizedPrefix}` : ''}/${normalizedResourcePath}`
+}
+
+export function isTargetFeedbackReadRequest(request, { origin, formId, submissionId, apiPathPrefix = '/api' }) {
+  if (request.method() !== 'PUT' || request.postData() !== null) return false
+  const url = new URL(request.url())
+  const pathname = buildAdminApiPath(
+    apiPathPrefix,
+    `/be/form/${encodeURIComponent(formId)}/submission/${encodeURIComponent(submissionId)}/read`,
+  )
+  return url.origin === origin && url.pathname === pathname && !url.search
+}
+
 export async function assertDetailChoiceSupplements(page, items, supplements) {
   for (const [itemKey, texts] of Object.entries(supplements)) {
     const item = items.find(entry => entry.item_key === itemKey)
@@ -10,6 +26,7 @@ export async function assertDetailChoiceSupplements(page, items, supplements) {
     // The detail DOM exposes the question label but not its item_key.
     const title = item.item_label ?? item.itemLabel ?? item.label ?? item.title ?? itemKey
     const row = page.locator('.reply-section--response .reply-kv__row:not([data-group-code]), .reply-section--response .reply-kv__row[data-group-code=""]')
+      .filter({ has: page.locator('.reply-kv__value') })
       .filter({ has: page.locator('.reply-kv__label').and(page.getByText(title, { exact: true })) })
     await expect(row, `详情应唯一显示补充说明题目“${title}”`).toHaveCount(1)
     for (const [value, text] of Object.entries(texts)) {
@@ -57,7 +74,8 @@ export function contactFieldIdentities(fieldKeys) {
 export async function detailFieldRows(page, reference, { scope = page, identity } = {}) {
   const { label, occurrence } = parseDetailReference(reference)
   const labelPattern = /^(?:姓名|Name)$/i.test(label) ? '(?:姓名|Name)' : escapeRegExp(label)
-  const rows = scope.locator('.reply-kv__row')
+  const rows = scope.locator('.reply-kv__row:has(> .reply-kv__value)')
+  await flowExpect(rows.first(), '详情答案应完成渲染后再定位目标字段').toBeVisible()
   const groupedRows = rows.locator('xpath=self::*[@data-group-code and string-length(@data-group-code)>0]')
   const exact = rows.filter({ has: page.locator('.reply-kv__label').filter({ hasText: new RegExp(`^\\s*${labelPattern}\\s*$`, 'i') }) })
   // Old deployments have no group attributes. Keep their ordinal inputs working;

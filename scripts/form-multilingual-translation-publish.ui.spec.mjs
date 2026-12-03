@@ -1,4 +1,4 @@
-import { getFormListRecords } from './support/form-list-response.mjs'
+import { FORM_LIST_TITLE_SELECTOR, getFormListRecords } from './support/form-list-response.mjs'
 import { assertPublicLanguageControl, inspectLanguageControlVariants } from './support/public-language-control.mjs'
 import { createPageCompletionTracker, isRequiredPageRequest, waitForPageResponsesBeforeNavigation } from './support/page-response-completion.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
@@ -1840,7 +1840,11 @@ async function loadPersistedWorkspace(page, translationUrl, formId, language, ex
           const code = typeof rawCode === 'string' && rawCode.trim() ? Number(rawCode) : rawCode
           if (!Number.isFinite(code) || code === 0) return
           const message = typeof body.message === 'string' && body.message.trim() ? `，${body.message.trim().slice(0, 1000)}` : ''
-          throw new Error(`${language} 翻译工作区初始化失败，GET ${endpoint.pathname} 返回业务码 ${code}${message}`)
+          const label = `${language} 翻译工作区初始化，GET ${endpoint.pathname}`
+          const diagnostic = `${label} 返回业务码 ${code}${message}`
+          expect(candidate.ok(), `${label} HTTP ${candidate.status()}`).toBe(true)
+          expect(code, diagnostic).toBe(0)
+          flowExpect(code, diagnostic).toBe(0)
         },
       },
     }, () => page.goto(url.toString(), { waitUntil: 'domcontentloaded' }))
@@ -2367,9 +2371,9 @@ async function assertPublishedListUi(page, formTitle, formId) {
   })
   await flowExpect(row, '必须按目标 FORM_ID 唯一定位列表行').toHaveCount(1)
   await flowExpect(row, '目标表单列表行必须可见').toBeVisible()
-  const titleLink = row.locator('.form-activity-list__title-link')
-  await expect(titleLink, '多语言发布后目标行应显示一个表单标题').toHaveCount(1)
-  await expect(titleLink, '多语言发布后目标行标题应完全匹配').toHaveText(formTitle)
+  const titleText = row.locator(FORM_LIST_TITLE_SELECTOR)
+  await expect(titleText, '多语言发布后目标行应显示一个表单标题').toHaveCount(1)
+  await expect(titleText, '多语言发布后目标行标题应完全匹配').toHaveText(formTitle)
   const translationLinks = row.locator('a.arco-link').filter({ hasText: /^\s*2\s*\/\s*2\s*$/ })
   await flowExpect(translationLinks, '目标表单行必须且只能显示一个多语言进度链接').toHaveCount(1)
   const translationLink = translationLinks.first()

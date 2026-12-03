@@ -26,6 +26,8 @@ test('reads actual matrix cells for the current Chinese, Hong Kong and English d
     for (const label of ['点击查看', '按一下查看', 'Click to view']) {
       await page.setContent(`<div class="reply-kv__row"><span class="reply-kv__label">矩阵题</span>
         <div class="reply-kv__value"><button class="reply-kv__matrix-view">${label}</button></div></div>
+        <div class="reply-kv__row"><span class="reply-kv__label">跳题说明</span>
+        <div class="reply-kv__desc-content"><img src="https://files.test/description.png"></div></div>
         <div class="reply-kv__row"><span class="reply-kv__label">附件</span>
         <div class="reply-kv__value"><a href="https://files.test/report.pdf?signature=rotating">report.pdf</a></div></div>
         <aside class="reply-detail-page__aside"><div class="reply-kv__row"><span class="reply-kv__label">更新时间</span><span class="reply-kv__value">旧时间</span></div></aside>
@@ -37,7 +39,7 @@ test('reads actual matrix cells for the current Chinese, Hong Kong and English d
           document.querySelector('.arco-modal-close-btn').onclick = () => { modal.style.display = 'none' }
         })()</script>`)
       const snapshot = await detailAnswersSnapshot(page)
-      assert.equal(snapshot.length, 2, '侧栏系统信息不应混入题目答案快照')
+      assert.equal(snapshot.length, 2, '题目答案快照只包含答题行')
       assert.deepEqual(snapshot[0].matrix, [['项目', '答案'], ['A', '保留的矩阵答案']])
       assert.deepEqual(snapshot[1].files, [{ name: 'report.pdf', href: 'https://files.test/report.pdf' }])
       assert.equal(await page.locator('.arco-modal:visible').count(), 0)

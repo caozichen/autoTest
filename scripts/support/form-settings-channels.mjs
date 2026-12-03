@@ -4,7 +4,7 @@ import { clickWhenReady, waitForUiReady } from './ui-readiness.mjs'
 import { openFormSettingsMenu, openFormSettingsStep, reloadSavedFormPage } from './form-navigation.mjs'
 
 const CONFIRM = /^(确认|確認)$/
-const CATEGORY = /^(设置分类|設定分類)$/
+const CATEGORY = /^(设置分类|設定分類)(?:[:：].*)?$/
 const TAG = /^(设置标签|設定標籤)(?:[:：].*)?$/
 
 function waitForResponse(page, method, path, payloadPredicate = () => true) {
@@ -61,6 +61,21 @@ async function reloadDetail(page, formId, label) {
 async function checked(control) {
   return await control.getAttribute('aria-checked') === 'true'
     || await control.getAttribute('data-state') === 'checked'
+}
+
+async function selectFirstCheckboxOption(page, trigger, selected, label) {
+  await clickWhenReady(trigger)
+  const popoverId = await trigger.getAttribute('aria-controls')
+  flowExpect(popoverId, `${label}按钮应关联多选浮层`).toBeTruthy()
+  const popover = page.locator(`[id=${JSON.stringify(popoverId)}][role="dialog"]`)
+  await flowExpect(popover, `${label}多选浮层应可见`).toBeVisible()
+  const firstLabel = popover.locator('label').first()
+  await expect(firstLabel, `${label}首项应匹配接口返回的第一个${label}`).toHaveText(selected.name)
+  const checkbox = firstLabel.getByRole('checkbox')
+  if (!await checked(checkbox)) await clickWhenReady(checkbox)
+  await expect(checkbox, `应选中第一个${label}`).toBeChecked()
+  await clickWhenReady(popover.getByRole('button', { name: /^(完成|完成选择|完成選擇)$/ }))
+  await expect(trigger, `${label}按钮应回显第一个${label}`).toContainText(selected.name)
 }
 
 export function assertClassificationTagOptionsAvailable(selectedCategory, selectedTag) {
@@ -128,28 +143,22 @@ export async function configureFormClassificationTags({
   await expect(row.getByRole('combobox').first(), '分类标签规则的用户行为应为提交成功').toHaveText('提交成功')
 
   if (selectedCategory) {
-    await clickWhenReady(row.getByRole('combobox', { name: CATEGORY }))
-    const option = page.getByRole('option').first()
-    await expect(option, '分类下拉首项应匹配接口返回的第一个分类').toHaveText(selectedCategory.name)
-    await clickWhenReady(option)
-    await expect(row.getByRole('combobox', { name: CATEGORY }), '应选中第一个分类').toHaveText(selectedCategory.name)
+    const combobox = row.getByRole('combobox', { name: CATEGORY })
+    const button = row.getByRole('button', { name: CATEGORY })
+    const categoryControl = combobox.or(button).filter({ visible: true })
+    await flowExpect(categoryControl, '分类选择控件应唯一可见').toHaveCount(1)
+    if (await button.isVisible()) {
+      await selectFirstCheckboxOption(page, button, selectedCategory, '分类')
+    } else {
+      await clickWhenReady(combobox)
+      const option = page.getByRole('option').first()
+      await expect(option, '分类下拉首项应匹配接口返回的第一个分类').toHaveText(selectedCategory.name)
+      await clickWhenReady(option)
+      await expect(combobox, '应选中第一个分类').toHaveText(selectedCategory.name)
+    }
   }
   if (selectedTag) {
-    const trigger = row.getByRole('button', { name: TAG })
-    await clickWhenReady(trigger)
-    // aria-labelledby derives the popover name from this trigger; selecting a
-    // tag changes that name. Its aria-controls target remains stable.
-    const popoverId = await trigger.getAttribute('aria-controls')
-    flowExpect(popoverId, '标签按钮应关联多选浮层').toBeTruthy()
-    const popover = page.locator(`[id=${JSON.stringify(popoverId)}][role="dialog"]`)
-    await flowExpect(popover, '标签多选浮层应可见').toBeVisible()
-    const firstLabel = popover.locator('label').first()
-    await expect(firstLabel, '标签首项应匹配接口返回的第一个标签').toHaveText(selectedTag.name)
-    const firstCheckbox = firstLabel.getByRole('checkbox')
-    if (!await checked(firstCheckbox)) await clickWhenReady(firstCheckbox)
-    await expect(firstCheckbox, '应选中第一个标签').toBeChecked()
-    await clickWhenReady(popover.getByRole('button', { name: /^(完成|完成选择|完成選擇)$/ }))
-    await expect(row.getByRole('button', { name: TAG }), '标签按钮应回显第一个标签').toContainText(selectedTag.name)
+    await selectFirstCheckboxOption(page, row.getByRole('button', { name: TAG }), selectedTag, '标签')
   }
 
   const savedParameters = await savedConfig(page, formId,

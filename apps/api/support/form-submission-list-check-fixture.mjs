@@ -807,6 +807,11 @@ export function createSubmissionListHtml({
         return '<tr class="arco-table-tr" data-submission-id="' + escapeText(record.id || record.submission_id) + '">'
           + columns.map((field) => {
             const value = escapeText(answerFor(field.key))
+            if (field.key === 'created_at' && typeof record.is_read === 'boolean') {
+              const className = record.is_read ? 'disabled' : 'failed reply-unread-tag'
+              return '<td><div class="reply-submitted-at"><span class="comp-status ' + className + '">'
+                + (record.is_read ? '已读' : '未读') + '</span><span>' + value + '</span></div></td>'
+            }
             if (field.key !== 'dyn_remark' || !model.remarkAddControl) return '<td>' + value + '</td>'
             const add = model.remarkAddControl === 'link'
               ? '<a class="arco-link submission-remark-add">点击添加</a>'
@@ -823,7 +828,7 @@ export function createSubmissionListHtml({
           if (model.detailPresentation === 'drawer') {
             const response = await fetch('/api/be/form/' + encodeURIComponent(model.formId)
               + '/submission/' + encodeURIComponent(button.dataset.viewSubmission), { headers: tokenHeaders() })
-            await response.json()
+            const detail = await response.json()
             const background = document.querySelector('main')
             background.inert = true
             const overlay = document.createElement('div')
@@ -833,6 +838,16 @@ export function createSubmissionListHtml({
               overlay.remove()
               background.inert = false
             })
+            if (detail.data?.submission?.is_read === false) {
+              const readResponse = await fetch('/api/be/form/' + encodeURIComponent(model.formId)
+                + '/submission/' + encodeURIComponent(button.dataset.viewSubmission) + '/read', {
+                method: 'PUT', headers: tokenHeaders(),
+              })
+              await readResponse.json()
+              const record = state.submissions.find((item) => String(item.id) === button.dataset.viewSubmission)
+              if (record) record.is_read = true
+              renderSubmissionTable()
+            }
             return
           }
           location.href = '/form-activity/submission/preview/reply/' + encodeURIComponent(button.dataset.viewSubmission)

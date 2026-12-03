@@ -66,9 +66,9 @@ async function confirmConfig({ page, formId, container, label, inspectBusinessRe
 
 export function assertAgreementPersistence(actual, submitted, label = '用户协议独立回读应与保存参数一致') {
   const expected = structuredClone(submitted)
-  // The service enriches a custom text agreement with its source and empty
-  // attachment lists. Only these known defaults may be added during saving.
-  if (Object.hasOwn(actual ?? {}, 'source') && !Object.hasOwn(expected, 'source')) expected.source = 'custom'
+  // Older deployments return the custom source marker. Current revisions omit it.
+  if (actual?.source === 'custom' && !Object.hasOwn(expected, 'source')) expected.source = 'custom'
+  if (!Object.hasOwn(actual ?? {}, 'source') && expected.source === 'custom') delete expected.source
   for (let index = 0; index < (expected.agreements?.length ?? 0); index += 1) {
     const entry = expected.agreements[index]
     if (Object.hasOwn(actual?.agreements?.[index] ?? {}, 'file') && !Object.hasOwn(entry, 'file')) entry.file = []
@@ -119,7 +119,9 @@ export function assertStoredSettings(form, settings, { published = false, notifi
     assertNotificationPersistence(form?.notification_config?.user_notification, settings.automationNotification.savedParameters,
       { variant: 'automation', label: '自动化通知草稿回读' })
   }
-  expect(form?.notification_config?.customized_feedback, '自定义反馈发布回读应匹配实际保存参数')
+  expect(form?.notification_config?.customized_feedback, settings.feedback.skipped
+    ? '机构未启用自定义反馈时，保存与发布应保留原有配置'
+    : '自定义反馈发布回读应匹配实际保存参数')
     .toEqual(settings.feedback.savedParameters)
   expect(form?.notification_config?.promotion_link, '底部推广发布回读应匹配实际保存参数')
     .toEqual(settings.promotion.savedParameters)
@@ -192,11 +194,15 @@ export async function configureAgreement({ page, formId, content, inspectBusines
   return { enabled: true, name: content.name, body, readBeforeFill: false, configKey, savedParameters, storedParameters, compatibility }
 }
 
-export async function openFeedbackEditor(page, logger) {
+function feedbackHeader(page) {
   const headers = page.locator('section > header')
-  const header = headers.filter({ has: page.locator('svg.lucide-circle-check') })
+  return headers.filter({ has: page.locator('svg.lucide-circle-check') })
     .or(headers.filter({ has: page.getByRole('heading', { name: /^(自定义反馈|自訂[反回]饋|Custom feedback)$/i }) }))
     .or(headers.filter({ has: page.getByRole('switch', { name: /^(启用自定义反馈|啟用自訂[反回]饋|Enable custom feedback)$/i }) }))
+}
+
+export async function openFeedbackEditor(page, logger) {
+  const header = feedbackHeader(page)
   await flowExpect(header, '自定义反馈区块必须唯一').toHaveCount(1)
   const heading = header.getByRole('heading')
   const toggle = header.getByRole('switch')
@@ -220,6 +226,17 @@ export async function openFeedbackEditor(page, logger) {
 }
 
 export async function configureFeedback({ page, formId, content, imagePath, uploadImage, inspectBusinessResponse, readForm, logger }) {
+  const initialForm = await readForm()
+  const features = initialForm?.team?.features
+  const feature = Array.isArray(features) ? features.find(item => item?.feature_code === 'form_customized_feedback') : undefined
+  const header = feedbackHeader(page)
+  if (Array.isArray(features) && Number(feature?.enabled) !== 1
+    && (feature || !await header.isVisible())) {
+    await flowExpect(header, '机构未启用自定义反馈时应隐藏该区块').toBeHidden()
+    const savedParameters = initialForm.notification_config?.customized_feedback
+    logger('info', '当前机构未启用自定义反馈，保留已有配置')
+    return { enabled: Number(savedParameters?.enabled) === 1, savedParameters, skipped: true, reason: 'team-feature-unavailable' }
+  }
   const { section, editorRoot } = await openFeedbackEditor(page, logger)
   const editor = editorRoot.locator('.ProseMirror[contenteditable="true"]')
   await pasteSettingsRichText(editor, content.body, '自定义反馈')

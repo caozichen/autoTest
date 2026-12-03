@@ -27,7 +27,7 @@ export function choiceSearchLabel(displayValue, supplements = {}) {
 // the public form domain. These requests only read the stock after UI actions.
 export async function readPublicChoiceStock(browser, { siteBaseUrl, formId, ignoreHTTPSErrors = false, recordApiResponse }) {
   const context = await browser.newContext({ ignoreHTTPSErrors })
-  const url = `${publicOriginForSite(siteBaseUrl)}/api/f/form/${encodeURIComponent(formId)}`
+  const url = `${publicOriginForSite(siteBaseUrl)}/api/f/form/${encodeURIComponent(formId)}?skip_visit=1`
   const start = performance.now()
   try {
     const response = await context.request.get(url, { timeout: scaleTimeout(30_000) })
@@ -151,7 +151,12 @@ export async function inspectSubmissionSorting(page, { apiBaseUrl, formId, inclu
         const displayed = field === 'source' ? row.source_text : row[field]
         const text = field === 'total_score' && displayed === null ? /^(未计分|未計分|Not scored)$/i
           : displayed === '' || displayed == null ? '-' : String(displayed)
-        await expect(rendered.nth(index).locator('td').nth(columnIndex),
+        const cell = rendered.nth(index).locator('td').nth(columnIndex)
+        const value = field === 'created_at'
+          ? cell.locator('.reply-submitted-at > span:not(.comp-status)')
+            .or(cell.filter({ hasNot: page.locator('.reply-submitted-at') }))
+          : cell
+        await expect(value,
           `${field}排序后第 ${index + 1} 行必须显示接口的对应字段值`).toHaveText(text)
       }
       captures.push({ field, sort, rows: rows.length })

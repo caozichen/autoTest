@@ -1,6 +1,9 @@
 import { expect } from './recorded-expect.mjs'
 import { expect as flowExpect } from './environment-timeouts.mjs'
 
+export const FORM_LIST_TITLE_SELECTOR = '.form-activity-list__title-link .form-activity-list__title-text, '
+  + '.form-activity-list__title-link:not(:has(.form-activity-list__title-text))'
+
 // Pagination metadata belongs to the ordinary list. Only display rows are merged.
 export function getFormListRecords(body, label = '表单列表') {
   const data = body?.data

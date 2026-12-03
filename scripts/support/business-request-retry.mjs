@@ -23,7 +23,15 @@ function createRequestRetry({ origins, apiBaseUrl, logger, signal, onFailure, re
     onFailure,
     matches({ url, method }) {
       if (method !== 'GET' && method !== 'HEAD') return false
-      return urlPrefixes.some(path => url.startsWith(path))
+      if (!urlPrefixes.some(path => url.startsWith(path))) return false
+      const { pathname, searchParams } = new URL(url)
+      // The export endpoint can enqueue work even though the route accepts GET.
+      if (/\/be\/form\/[^/]+\/submission\/export\/?$/.test(pathname)) return false
+      if (method === 'GET' && /\/f\/form\/[^/]+\/?$/.test(pathname)) {
+        const skipVisit = searchParams.getAll('skip_visit')
+        return skipVisit.length === 1 && /^(1|true|on|yes)$/i.test(skipVisit[0].trim())
+      }
+      return true
     },
     async retry({ url, method, status, sendAgain, signal: localSignal }) {
       const statuses = [status]

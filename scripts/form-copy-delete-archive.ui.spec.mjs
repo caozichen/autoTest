@@ -1,4 +1,4 @@
-import { getFormListRecords } from './support/form-list-response.mjs'
+import { FORM_LIST_TITLE_SELECTOR, getFormListRecords } from './support/form-list-response.mjs'
 import { assertCopiedConfiguration, inspectCopiedForm } from './support/form-copy-inheritance.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
@@ -107,7 +107,7 @@ function rowFor(page, id) {
 async function assertRow(page, record, title, status, label) {
   const row = rowFor(page, formId(record))
   await flowExpect(row, `${label}必须有唯一操作行`).toHaveCount(1)
-  await expect(row.locator('.form-activity-list__title-link'), `${label}标题应完全匹配`)
+  await expect(row.locator(FORM_LIST_TITLE_SELECTOR), `${label}标题应完全匹配`)
     .toHaveText(title)
   await expect(row, `${label}列表应显示${status === 'draft' ? '草稿' : '已发布'}状态`)
     .toContainText(status === 'draft' ? '草稿' : /已发布|已發[佈布]/)

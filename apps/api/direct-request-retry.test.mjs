@@ -2,7 +2,33 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { request } from '@playwright/test'
+import { currentRequestRetry, withRequestRetry } from '../../scripts/support/business-request-retry.mjs'
 import { installDirectRequestRetry } from '../../scripts/support/direct-request-retry.mjs'
+
+test('the shared retry policy excludes export jobs and counts public visits once', () => {
+  const origin = 'https://forms.example.test'
+  const settings = { origins: new Set([origin]), apiBaseUrl: `${origin}/api` }
+  withRequestRetry(settings, () => {
+    const { matches } = currentRequestRetry()
+    for (const [method, path, expected] of [
+      ['GET', '/api/be/form/abc/submission/export', false],
+      ['GET', '/be/form/abc/submission/export/?format=xlsx', false],
+      ['HEAD', '/api/be/form/abc/submission/export', false],
+      ['GET', '/api/be/form/abc/submission/export-fields', true],
+      ['GET', '/api/be/form/abc/submission/export/word/template', true],
+      ['GET', '/f/form/abc', false],
+      ['GET', '/api/f/form/abc/?language=zh_CN', false],
+      ['GET', '/api/f/form/abc?skip_visit=0', false],
+      ['GET', '/api/f/form/abc?skip_visit=1&skip_visit=0', false],
+      ['GET', '/api/f/form/abc?skip_visit=1', true],
+      ['GET', '/api/f/form/abc?skip_visit=true', true],
+      ['GET', '/api/f/form/abc/signatory-list', true],
+      ['HEAD', '/api/f/form/abc', true],
+    ]) {
+      assert.equal(matches({ method, url: origin + path }), expected, `${method} ${path}`)
+    }
+  })
+})
 
 async function fixture(t, respond) {
   const calls = []

@@ -1,6 +1,6 @@
 import { withEnvironmentTimeouts } from '../../scripts/support/environment-timeouts.mjs'
 import { withRequestRetry } from '../../scripts/support/business-request-retry.mjs'
-import { publicOriginForSite } from '../../shared/form-environment.mjs'
+import { isTestFaviconResource, publicOriginForSite } from '../../shared/form-environment.mjs'
 import { randomUUID } from 'node:crypto'
 
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
@@ -760,7 +760,12 @@ export async function executeRegisteredScript(payload, {
       const capture = kind === 'api' ? apiCapture : resourceCapture
       const health = kind === 'api' ? apiHealth : resourceHealth
       capture.add(record)
-      health.add(record)
+      if (kind === 'resource' && isTestFaviconResource(record)) {
+        // TEST 已内嵌站点图标。暂时注释额外 /favicon.ico 请求的资源健康断言。
+        // health.add(record)
+      } else {
+        health.add(record)
+      }
       if (record.warning) {
         const category = kind === 'api' ? '接口' : '资源'
         const target = kind === 'api'

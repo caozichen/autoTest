@@ -62,7 +62,7 @@ export function assertSupplementPayload(answers, supplements) {
 
 export async function readPublicStock(page, formId) {
   const response = await page.evaluate(async id => {
-    const result = await fetch(`/api/f/form/${encodeURIComponent(id)}`)
+    const result = await fetch(`/api/f/form/${encodeURIComponent(id)}?skip_visit=1`)
     return { ok: result.ok, body: await result.json() }
   }, formId)
   requireExpect(response.ok && Number(response.body?.code) === 0, '公开选项余量独立回读必须成功').toBe(true)

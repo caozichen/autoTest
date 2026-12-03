@@ -12,3 +12,7 @@ export function publicOriginForSite(siteBaseUrl) {
   }
   return url.origin
 }
+
+export function isTestFaviconResource({ method, url }) {
+  return method === 'GET' && url === 'https://lx.admin.lingxi.tech/favicon.ico'
+}

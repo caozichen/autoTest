@@ -1,4 +1,4 @@
-import { getFormListRecords } from './support/form-list-response.mjs'
+import { FORM_LIST_TITLE_SELECTOR, getFormListRecords } from './support/form-list-response.mjs'
 import { assertCopiedConfiguration, inspectCopiedForm } from './support/form-copy-inheritance.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
@@ -259,7 +259,7 @@ export async function run({
       has: page.locator(`.form-activity-list-operation-bar a[href*="id=${sourceId}"]`),
     })
     await flowExpect(sourceRow, '源表单操作行必须唯一').toHaveCount(1)
-    await expect(sourceRow.locator('.form-activity-list__title-link'), '源表单页面标题应正确')
+    await expect(sourceRow.locator(FORM_LIST_TITLE_SELECTOR), '源表单页面标题应正确')
       .toHaveText(sourceTitle)
     await clickWhenReady(sourceRow.getByRole('button', { name: /^(更多|更多操作|More)$/ }))
     const menu = page.locator('.form-activity-operation-dropdown:visible')
@@ -516,7 +516,7 @@ export async function run({
       has: page.locator(`.form-activity-list-operation-bar a[href*="id=${createdFormId}"]`),
     })
     await flowExpect(publishedRow, '模板生成的已发布表单操作行必须唯一').toHaveCount(1)
-    await expect(publishedRow.locator('.form-activity-list__title-link'),
+    await expect(publishedRow.locator(FORM_LIST_TITLE_SELECTOR),
       '页面列表应显示模板生成的表单').toHaveText(modifiedName)
     await expect(publishedRow, '页面列表应显示已发布状态').toContainText(/已发布|已發[佈布]/)
 

@@ -509,6 +509,7 @@ async function detailAnswersSnapshot(page) {
   // The aside switches between metadata and remarks during these checks.
   // Snapshot answer rows independently of that tab and its changing metadata.
   const rows = page.locator('.reply-kv__row:not(.reply-detail-page__aside .reply-kv__row)')
+    .filter({ has: page.locator('.reply-kv__value') })
   await flowExpect(rows, '详情答案必须加载完成').not.toHaveCount(0)
   const snapshot = await rows.evaluateAll((rows) => rows.map((row) => ({
     label: row.querySelector('.reply-kv__label')?.textContent?.trim() ?? '',

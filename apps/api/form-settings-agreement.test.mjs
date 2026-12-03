@@ -20,6 +20,10 @@ test('accepts only the documented server enrichment without changing submitted a
   const before = structuredClone(request)
   assertAgreementPersistence(stored(), request)
   assertAgreementPersistence(request, request)
+  const currentReadback = stored()
+  delete currentReadback.source
+  assertAgreementPersistence(currentReadback, request)
+  assertAgreementPersistence(currentReadback, stored())
   assert.deepEqual(request, before)
 })
 

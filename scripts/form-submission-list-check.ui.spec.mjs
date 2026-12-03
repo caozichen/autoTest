@@ -1,6 +1,7 @@
+import { isTestFaviconResource } from '../shared/form-environment.mjs'
 import { assertSubmissionScore } from './support/form-scoring.mjs'
 import { checkAttachmentDownload, checkContactNotification, checkRevisionComparison } from './support/submission-release-checks.mjs'
-import { detailFieldRows, parseFieldIdentities } from './support/submission-detail-fields.mjs'
+import { buildAdminApiPath, detailFieldRows, isTargetFeedbackReadRequest, parseFieldIdentities } from './support/submission-detail-fields.mjs'
 import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel } from './support/submission-management-enhancements.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { parseSearchSamples } from './support/submission-search-samples.mjs'
@@ -222,12 +223,6 @@ function createFuzzyProbe(value) {
   const maximumStart = Math.max(1, characters.length - probeLength - 1)
   const start = Math.min(maximumStart, Math.max(1, Math.floor((characters.length - probeLength) / 2)))
   return characters.slice(start, Math.min(characters.length - 1, start + probeLength)).join('')
-}
-
-function buildAdminApiPath(apiPathPrefix, resourcePath) {
-  const normalizedPrefix = String(apiPathPrefix || '').replace(/^\/+|\/+$/g, '')
-  const normalizedResourcePath = String(resourcePath || '').replace(/^\/+/, '')
-  return `${normalizedPrefix ? `/${normalizedPrefix}` : ''}/${normalizedResourcePath}`
 }
 
 function responseMatchesGet(response, { origin, pathname }) {
@@ -525,7 +520,8 @@ async function targetRowFromIndex(page, targetIndex) {
 }
 
 async function detailNameValues(page, scope = page, fieldIdentities = {}) {
-  const allRows = scope.locator('.reply-kv__row')
+  const allRows = scope.locator('.reply-kv__row:has(> .reply-kv__value)')
+  await flowExpect(allRows.first(), '详情答案应完成渲染后再判断题组结构').toBeVisible()
   const modern = await allRows.locator('xpath=self::*[@data-group-code and string-length(@data-group-code)>0]').count() > 0
   const legacyRows = allRows.filter({ has: page.locator('.reply-kv__label').filter({ hasText: NAME_LABEL_PATTERN }) })
   if (!modern) {
@@ -560,6 +556,7 @@ async function openAndInspectDetail(page, {
   formId,
   submissionId,
   assertions,
+  mutationState,
 }) {
   const viewButton = row.getByRole('button', { name: VIEW_PATTERN })
   await recordAndRequireCount(viewButton, 1, '目标提报行操作栏应唯一显示查看按钮')
@@ -603,6 +600,22 @@ async function openAndInspectDetail(page, {
   await flowExpect(submission?.id, '答卷 ID 不匹配时应停止后续详情检查').toBe(submissionId)
   expect(submission?.form_id, '详情接口答卷所属表单 ID 应与当前表单完全一致').toBe(formId)
   await flowExpect(submission?.form_id, '答卷所属表单不匹配时应停止后续详情检查').toBe(formId)
+
+  if (mutationState.feedbackReadWindowOpen) {
+    flowExpect(typeof submission.is_read, '支持反馈已读的详情必须返回布尔值 is_read').toBe('boolean')
+    if (!submission.is_read) {
+      await flowExpect.poll(() => mutationState.feedbackReadResponses.length, {
+        message: '打开未读反馈必须完成目标反馈的自动标记请求',
+        timeout: scaleTimeout(ACTION_TIMEOUT_MS),
+      }).toBe(1)
+      const marked = await readJsonResponse(mutationState.feedbackReadResponses[0], '反馈标记已读接口')
+      const unreadCount = marked.body?.data?.unread_count
+      flowExpect(marked.httpSucceeded && marked.businessSucceeded && String(marked.body?.code) === '0',
+        '自动标记目标反馈已读必须返回 HTTP 成功和业务码 0').toBe(true)
+      flowExpect(Number.isInteger(unreadCount) && unreadCount >= 0,
+        '自动标记已读必须回传非负整数未读数').toBe(true)
+    }
+  }
 
   const names = await detailNameValues(page, detailRoot, assertions.fieldIdentities)
   if (assertions.attachmentFilename) await checkAttachmentDownload(page, detailRoot, assertions.attachmentFilename)
@@ -1408,7 +1421,10 @@ function assertNetworkEvidence(networkEvidence, apiOrigin, apiPathPrefix) {
   expect(businessApi.filter(entry => entry.warning).length, '后台 API 响应不应存在读取警告').toBe(0)
   expect(businessApi.filter(entry => entry.incomplete).length, '后台 API 响应不应存在未完成记录').toBe(0)
   expect(siteResources.length, '整个流程应记录页面静态资源').toBeGreaterThan(0)
-  expect(siteResources.filter(entry => !entry.ok).length, '所有页面静态资源均应加载成功').toBe(0)
+  // TEST 额外请求的 /favicon.ico 暂停断言，恢复时改回下面这行。
+  // expect(siteResources.filter(entry => !entry.ok).length, '所有页面静态资源均应加载成功').toBe(0)
+  expect(siteResources.filter(entry => !entry.ok && !isTestFaviconResource(entry)).length,
+    '所有页面静态资源均应加载成功').toBe(0)
   expect(siteResources.filter(entry => entry.warning).length, '页面静态资源不应存在加载警告').toBe(0)
   expect(siteResources.filter(entry => entry.incomplete).length, '页面静态资源不应存在未完成记录').toBe(0)
 
@@ -1498,6 +1514,9 @@ export async function run({
     stop: async () => undefined,
   }
   const mutationState = {
+    feedbackReadWindowOpen: false,
+    feedbackReadRequests: [],
+    feedbackReadResponses: [],
     settingsWindowOpen: false,
     settingsMutations: [],
     settingsMutationResponses: [],
@@ -1558,6 +1577,9 @@ export async function run({
         || new URL(request.url()).origin !== apiUrl.origin) return
       if (mutationState.settingsWindowOpen && isFieldSettingsMutation(request, apiContext)) {
         mutationState.settingsMutations.push(request)
+      } else if (mutationState.feedbackReadWindowOpen
+        && isTargetFeedbackReadRequest(request, { ...apiContext, submissionId })) {
+        mutationState.feedbackReadRequests.push(request)
       } else {
         mutationState.unexpectedMutations.push(`${request.method()} ${request.url()}`)
       }
@@ -1574,6 +1596,9 @@ export async function run({
       if (isSubmissionDetailResponse(response, { ...apiContext, submissionId })) endpointCounts.detail += 1
       if (mutationState.settingsWindowOpen && isFieldSettingsMutation(response.request(), apiContext)) {
         mutationState.settingsMutationResponses.push(response)
+      }
+      if (mutationState.feedbackReadRequests.includes(response.request())) {
+        mutationState.feedbackReadResponses.push(response)
       }
     })
 
@@ -1614,14 +1639,30 @@ export async function run({
     const initialTargetRowText = normalizeWhitespace(await initialTargetRow.innerText())
 
     networkObserver.setPhase('目标提报详情验证')
-    const detail = await openAndInspectDetail(page, {
-      row: initialTargetRow,
-      siteOrigin,
-      apiContext,
-      formId,
-      submissionId,
-      assertions,
-    })
+    const feedbackReadSupported = Number.isInteger(initialInspection.body?.data?.unread_count)
+    if (feedbackReadSupported) {
+      flowExpect(typeof initialInspection.targetRecord?.is_read, '支持反馈已读的列表必须返回布尔值 is_read')
+        .toBe('boolean')
+    }
+    mutationState.feedbackReadWindowOpen = feedbackReadSupported
+    let detail
+    try {
+      detail = await openAndInspectDetail(page, {
+        row: initialTargetRow,
+        siteOrigin,
+        apiContext,
+        formId,
+        submissionId,
+        assertions,
+        mutationState,
+      })
+    } finally {
+      mutationState.feedbackReadWindowOpen = false
+    }
+    const detailSubmission = detail.detailResponse?.data?.submission ?? detail.detailResponse?.data
+    const feedbackReadCount = feedbackReadSupported && detailSubmission?.is_read === false ? 1 : 0
+    flowExpect(mutationState.feedbackReadRequests, '仅打开未读的目标反馈时应发送一次标记已读请求')
+      .toHaveLength(feedbackReadCount)
     const primaryContactName = assertions.primaryContactName || detail.actualPrimaryName
     const groupContactName = assertions.groupContactName || detail.actualGroupName
     expect(initialTargetRowText, '接口序号映射的目标提报行应包含题组外姓名')
@@ -1656,6 +1697,9 @@ export async function run({
         label: '返回后的提报列表接口',
       })
       await readJsonResponse(returnedCountsResponse, '返回后的 Tab 计数接口')
+      if (feedbackReadSupported) {
+        flowExpect(returnedInspection.targetRecord?.is_read, '返回列表后目标反馈必须已读').toBe(true)
+      }
     }
     const returnedTargetRow = await targetRowFromIndex(page, returnedInspection.targetIndex)
     await expect(returnedTargetRow, '返回列表后目标行应包含题组外姓名').toContainText(primaryContactName)
@@ -1673,6 +1717,10 @@ export async function run({
 
     const targetRowAfterSettings = await targetRowFromIndex(page, returnedInspection.targetIndex)
     await recordAndRequireVisible(targetRowAfterSettings, '保存字段设置后目标提报行应仍然可见')
+    if (feedbackReadSupported) {
+      await flowExpect(targetRowAfterSettings.locator('.reply-submitted-at .comp-status.disabled'),
+        '查阅后目标反馈应显示已读状态').toBeVisible()
+    }
     const rowValues = await rowValuesByHeader(page, targetRowAfterSettings)
     if (assertions.attachmentFilename) {
       await checkAttachmentDownload(page, targetRowAfterSettings, assertions.attachmentFilename)
@@ -1744,7 +1792,7 @@ export async function run({
     expect(authenticatedRequestCount, '至少应观察到一个携带 Token 的后台 API 请求').toBeGreaterThan(0)
     expect(authenticatedRequestCount, '携带 Token 的请求数应等于后台 API 业务请求总数')
       .toBe(businessRequestCount)
-    expect(mutationState.unexpectedMutations, '除受控字段设置保存外不应出现任何写请求')
+    expect(mutationState.unexpectedMutations, '写请求仅限受控字段设置和当前详情的自动标记已读')
       .toEqual([])
     expect(endpointCounts.submission, '应加载提报列表接口并逐项执行筛选').toBeGreaterThanOrEqual(2)
     expect(endpointCounts.contact, '应加载联系人列表接口并执行姓名与时间筛选').toBeGreaterThanOrEqual(1)
@@ -1792,6 +1840,7 @@ export async function run({
       businessRequestCount,
       authenticatedRequestCount,
       settingsMutationCount: mutationState.settingsMutations.length,
+      feedbackReadCount,
       unexpectedMutationCount: mutationState.unexpectedMutations.length,
       endpointCounts,
       networkSummary: networkEvidence.summary,
@@ -1830,6 +1879,7 @@ export {
   inspectListResponse,
   isContactListResponse,
   isSubmissionListResponse,
+  isTargetFeedbackReadRequest,
   normalizeRequestPath,
   parseSubmissionAssertions,
   resolveListContext,

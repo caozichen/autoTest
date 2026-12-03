@@ -722,10 +722,13 @@ test('reports dictionary bootstrap rejection during the persisted-workspace navi
   })
   const observedEvents = ['response', 'framenavigated', 'request']
   const before = observedEvents.map(event => page.listenerCount(event))
+  const assertions = []
   await assert.rejects(
-    loadPersistedWorkspace(page, translationUrl, 'example', 'zh_HK', 1),
+    runWithAssertionRecorder('form-multilingual-translation-publish', entry => assertions.push(entry),
+      () => loadPersistedWorkspace(page, translationUrl, 'example', 'zh_HK', 1)),
     { message: new RegExp(`zh_HK.*GET /api/base/dict/tree.*500001.*${dictionaryError}`) },
   )
+  assert.deepEqual(assertions.map(entry => entry.status), ['passed', 'failed'])
   assert.ok(requests.includes(dictionaryPath))
   assert.ok(!requests.includes(workspacePath))
   assert.deepEqual(observedEvents.map(event => page.listenerCount(event)), before)

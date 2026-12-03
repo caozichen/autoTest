@@ -2,6 +2,7 @@ import { expect } from './recorded-expect.mjs'
 import { expect as requireExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { resolveAdminLocale } from './admin-locale.mjs'
 import { attachNetworkObserver } from './api-response-recorder.mjs'
+import { buildAdminApiPath, isTargetFeedbackReadRequest } from './submission-detail-fields.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './ui-readiness.mjs'
 
 const OPTIONAL_ASSISTANT_IMAGE_URL = 'https://file.lingxi.com.hk/custom/ai-assistant.png'
@@ -117,7 +118,12 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
   const searchSamples = parseSearchSamples({ ...(channel ? { channel: { code: channel.code, title: channel.title } } : {}),
     remark: `自动化检索备注-${runMarker}-${submissionId}-完整保存校验` })
   const adminOrigin = new URL(siteBaseUrl).origin
-  if (new URL(apiBaseUrl).origin !== adminOrigin) throw new Error('备注准备的后台 Web 与 API 必须同源')
+  const apiUrl = new URL(apiBaseUrl)
+  if (apiUrl.origin !== adminOrigin) throw new Error('备注准备的后台 Web 与 API 必须同源')
+  const apiPathPrefix = apiUrl.pathname.replace(/\/+$/, '')
+  const readContext = { origin: adminOrigin, apiPathPrefix, formId, submissionId }
+  const remarkPath = buildAdminApiPath(apiPathPrefix,
+    `/be/form/${encodeURIComponent(formId)}/submission/${encodeURIComponent(submissionId)}/remark`)
   const context = await browser.newContext({ ignoreHTTPSErrors, viewport: { width: 1440, height: 1000 }, locale: resolveAdminLocale(variables) })
   const observer = attachNetworkObserver(context, {
     initialPhase: '准备本次答卷检索样本',
@@ -137,6 +143,8 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
   }
   const writes = []
   const authViolations = []
+  const feedbackReadRequests = []
+  let feedbackReadWindowOpen = true
   context.on('request', request => {
     const url = new URL(request.url())
     const headers = request.headers()
@@ -144,9 +152,13 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
       if (headers.authorization) authViolations.push(`${request.method()} ${url.origin}${url.pathname}`)
       return
     }
-    if (!url.pathname.startsWith(new URL(apiBaseUrl).pathname.replace(/\/+$/, '') + '/')) return
+    if (!url.pathname.startsWith(`${apiPathPrefix}/`)) return
     if (headers.authorization !== authorization) authViolations.push(`${request.method()} ${url.pathname}`)
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) writes.push(`${request.method()} ${url.pathname}`)
+    if (feedbackReadWindowOpen && isTargetFeedbackReadRequest(request, readContext)) {
+      feedbackReadRequests.push(request)
+    } else if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
+      writes.push(`${request.method()} ${url.pathname}${url.search}`)
+    }
   })
   try {
     await observer.ready
@@ -167,9 +179,8 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
     const textarea = composer.locator('textarea')
     await requireExpect(textarea, '应显示真实备注输入框').toBeVisible()
     await textarea.fill(searchSamples.remark)
-    const endpoint = `/be/form/${formId}/submission/${submissionId}/remark`
     const saved = page.waitForResponse(response => response.request().method() === 'POST'
-      && new URL(response.url()).pathname.endsWith(endpoint))
+      && response.url() === new URL(remarkPath, adminOrigin).href)
     saved.catch(() => undefined)
     await clickWhenReady(composer.locator('button.arco-btn-primary'))
     const response = await saved
@@ -177,14 +188,22 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
     await readBusiness(response, '保存本次检索备注')
     await requireExpect(page.locator('.reply-remark__content').filter({ hasText: searchSamples.remark }), '保存后备注必须可见').toHaveText(searchSamples.remark)
     requireExpect(await observer.waitForIdle(requiredResponses), '刷新备注前必要响应正文必须完成').toBe(true)
+    feedbackReadWindowOpen = false
+    requireExpect(feedbackReadRequests.length, '打开详情最多只能自动标记一次当前答卷已读').toBeLessThanOrEqual(1)
+    for (const request of feedbackReadRequests) {
+      const marked = await request.response()
+      requireExpect(marked, '自动标记当前答卷已读必须收到响应').toBeTruthy()
+      const body = await readBusiness(marked, '自动标记当前答卷已读')
+      const unreadCount = body?.data?.unread_count
+      requireExpect(Number.isInteger(unreadCount) && unreadCount >= 0, '标记已读必须返回非负整数未读数').toBe(true)
+    }
     await page.reload({ waitUntil: 'domcontentloaded' })
     await waitForUiReady(page)
     await assertPersistedSearchSamples(page, { apiBaseUrl, formId, submissionId, searchSamples })
     requireExpect(await observer.waitForIdle(requiredResponses), '备注独立回读及必要资源必须完成').toBe(true)
     requireExpect(authViolations, '备注准备的后台请求必须携带环境 Token，且不得向其他域名泄漏').toEqual([])
-    requireExpect(writes, '检索样本准备只能保存一次当前答卷备注，不得产生其他业务写入').toEqual([
-      `POST ${new URL(apiBaseUrl).pathname.replace(/\/+$/, '')}${endpoint}`,
-    ])
+    requireExpect(writes, '除首次打开详情的自动标记已读外，检索样本准备只能保存一次当前答卷备注')
+      .toEqual([`POST ${remarkPath}`])
     logger('success', '已在本次公开答卷上准备备注，刷新并独立回读渠道、备注成功', { formId, submissionId, searchSamples })
     return searchSamples
   } finally {

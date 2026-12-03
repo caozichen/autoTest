@@ -37,12 +37,17 @@ for (const scenario of ['saved', 'lost-remark', 'lost-channel', 'pending-assista
         ${withAssistantImage ? `<img src="${assistantImageUrl}">` : ''}
         <script>const endpoint='/api/be/form/form1/submission/submission1/remark';
         const headers={Authorization:localStorage.getItem('token'),'Content-Type':'application/json'};
+        ${scenario === 'saved' && documents === 1 ? "fetch(endpoint.replace(/remark$/, 'read'), { method: 'PUT', headers });" : ''}
         async function load(){const body=await fetch(endpoint,{headers}).then(r=>r.json());document.querySelector('#history').replaceChildren(...body.data.list.map(item=>{const p=document.createElement('p');p.className='reply-remark__content';p.textContent=item.remark;return p}))}
         document.querySelector('.arco-btn-primary').onclick=async()=>{const remark=document.querySelector('textarea').value;await fetch(endpoint,{method:'POST',headers,body:JSON.stringify({remark})});await load()};
         document.querySelectorAll('.arco-tabs-tab').forEach((button,index)=>button.onclick=()=>{document.querySelectorAll('.arco-tabs-tab').forEach(tab=>tab.classList.toggle('arco-tabs-tab-active',tab===button));document.querySelector('#basic').hidden=index===1;document.querySelector('#remark').hidden=index===0;if(index===1)load()})</script>`)
       return
     }
     response.setHeader('Content-Type', 'application/json')
+    if (path.endsWith('/read') && request.method === 'PUT') {
+      response.end(JSON.stringify({ code: 0, data: { unread_count: 0 } }))
+      return
+    }
     if (path.endsWith('/remark')) {
       if (request.method === 'POST') {
         writes++
@@ -83,6 +88,7 @@ for (const scenario of ['saved', 'lost-remark', 'lost-channel', 'pending-assista
     assert.equal(result.remark, remark)
     assert.equal(result.channel.code, channel.code)
     assert.ok(requests.filter(item => item.path.startsWith('/api/')).every(item => item.authorization === token))
+    assert.equal(requests.filter(item => item.path.endsWith('/read')).length, scenario === 'saved' ? 1 : 0)
   } else await assert.rejects(run())
   assert.equal(writes, 1, 'persistence verification must not repeat writes or create a new submission')
   assert.ok(documents >= 2)

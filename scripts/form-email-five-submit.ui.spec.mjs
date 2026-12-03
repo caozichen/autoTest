@@ -359,6 +359,7 @@ export async function run(options, { mainland = false } = {}) {
   let page
   let stopAbortClose = () => undefined
   let observer = { setPhase: () => undefined, stop: async () => undefined }
+  const pageErrors = []
   try {
     throwIfRunAborted(signal)
     browser = await launchGoogleChrome()
@@ -376,6 +377,9 @@ export async function run(options, { mainland = false } = {}) {
     await observer.ready
     editTokens = observeFormEditTokens(context, apiBaseUrl)
     page = await context.newPage()
+    page.on('pageerror', error => {
+      if (pageErrors.length < 10) pageErrors.push(error.message.slice(0, 500))
+    })
     observeUiReadiness(page)
     page.setDefaultTimeout(scaleTimeout(ACTION_TIMEOUT_MS))
     page.setDefaultNavigationTimeout(scaleTimeout(NAVIGATION_TIMEOUT_MS))
@@ -632,7 +636,11 @@ export async function run(options, { mainland = false } = {}) {
       try {
         const screenshot = await artifactWriter.captureScreenshot(page,
           `screenshots/邮件测试表单-失败-${Date.now()}.png`, { fullPage: true })
-        logger('error', '邮件测试表单执行失败，已保存后台页面截图', { artifact: screenshot })
+        logger('error', '邮件测试表单执行失败，已保存后台页面截图', {
+          artifact: screenshot,
+          pathname: new URL(page.url()).pathname,
+          pageErrors,
+        })
       } catch (screenshotError) {
         logger('error', '邮件测试表单执行失败，页面截图保存失败', {
           reason: screenshotError instanceof Error ? screenshotError.message : String(screenshotError),

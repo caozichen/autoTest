@@ -12,6 +12,7 @@ import {
   inspectListResponse,
   isContactListResponse,
   isSubmissionListResponse,
+  isTargetFeedbackReadRequest,
   normalizeRequestPath,
   parseSubmissionAssertions,
   resolveListContext,
@@ -122,6 +123,7 @@ async function createFixtureRun(t, {
   missingPreparedSamples = false,
   detailPresentation = 'page',
   detailMismatch = '',
+  feedbackRead = false,
   choiceDropdownBehavior = '',
   channelDropdownBehavior = '',
   remarkAddControl = '',
@@ -136,6 +138,10 @@ async function createFixtureRun(t, {
     groupContactName: `题组联系人${scenario}3859`,
   })
   const token = `Bearer submission-list-${scenario}-sensitive-token`
+  if (feedbackRead) {
+    fixture.record.is_read = false
+    fixture.submissionResponse.data.unread_count = 1
+  }
   if (extendedFields) {
     fixture.additionalSearchFields = [
       { key: 'filter[channel]', basicKey: 'dyn_channel', itemKey: 'channel', label: 'channel', kind: 'text' },
@@ -255,6 +261,7 @@ async function createFixtureRun(t, {
         && url.pathname === `/api/be/form/${fixture.formId}/submission/${fixture.submissionId}`
       ) {
         const detail = structuredClone(fixture.detailResponse)
+        if (feedbackRead) detail.data.is_read = fixture.record.is_read
         if (detailMismatch === 'submission') detail.data.id = 'another-submission'
         if (detailMismatch === 'form') detail.data.form_id = 'another-form'
         if (detailPresentation === 'drawer') {
@@ -265,6 +272,13 @@ async function createFixtureRun(t, {
           }
         }
         sendJson(response, detail)
+        return
+      }
+      if (feedbackRead && request.method === 'PUT'
+        && url.pathname === `/api/be/form/${fixture.formId}/submission/${fixture.submissionId}/read`) {
+        fixture.record.is_read = true
+        fixture.submissionResponse.data.unread_count = 0
+        sendJson(response, { code: 0, data: { unread_count: 0 } })
         return
       }
       if (
@@ -419,10 +433,11 @@ test('a missing choice remains a failure but its leftover popup cannot break sub
   }
 })
 
-test('inspects the target detail drawer and closes it before continuing list checks without reloading', async t => {
+test('marks the target feedback read from its detail drawer and continues list checks without reloading', async t => {
   const { result, observedRequests, fixture, listDocumentCount } = await createFixtureRun(t, {
     scenario: 'detail-drawer',
     detailPresentation: 'drawer',
+    feedbackRead: true,
   })
   assert.equal(result.status, 'passed', [result.error, JSON.stringify(failureAssertions(result))].filter(Boolean).join('\n'))
   assert.equal(result.result.detailPresentation, 'drawer')
@@ -430,6 +445,9 @@ test('inspects the target detail drawer and closes it before continuing list che
   assert.equal(listDocumentCount, 1)
   assert.equal(result.result.submissionSearchCount, SUBMISSION_SEARCH_FIELDS.length)
   assert.equal(result.result.contactSearchCount, 3)
+  assert.equal(result.result.feedbackReadCount, 1)
+  assert.equal(result.result.unexpectedMutationCount, 0)
+  assert.equal(fixture.record.is_read, true)
   assert.ok(result.assertions.some(entry => entry.name === '关闭后提报详情抽屉应消失' && entry.status === 'passed'))
   assert.ok(observedRequests.some(entry => entry.path === `/api/be/form/${fixture.formId}/submission/${fixture.submissionId}`))
   assert.ok(observedRequests.every(entry => !requestUrl(entry).pathname.includes('/preview/reply/')))
@@ -601,6 +619,25 @@ test('matches only exact same-origin submission and contact list GET responses',
   assert.equal(isContactListResponse(fakeResponse({
     url: 'https://example.test/api/be/form/dynamic-form/submission',
   }), context), false)
+})
+
+test('recognizes only the exact bodyless single-feedback read mutation', () => {
+  const origin = 'https://example.test'
+  const pathname = '/gateway/be/form/form-target/submission/submission-target/read'
+  const context = { origin, apiPathPrefix: '/gateway', formId: 'form-target', submissionId: 'submission-target' }
+  const matches = (url, method = 'PUT', body = null) => isTargetFeedbackReadRequest({
+    method: () => method,
+    url: () => url,
+    postData: () => body,
+  }, context)
+  assert.equal(matches(origin + pathname), true)
+  assert.equal(matches(origin + pathname, 'GET'), false)
+  assert.equal(matches(origin + pathname, 'PUT', '{}'), false)
+  assert.equal(matches(origin + pathname + '?extra=1'), false)
+  assert.equal(matches(origin + pathname.replace('/submission-target/read', '/read/all')), false)
+  assert.equal(matches(origin + pathname.replace('submission-target', 'another-id')), false)
+  assert.equal(matches(origin + pathname.replace('form-target', 'another-id')), false)
+  assert.equal(matches('https://another.test' + pathname), false)
 })
 
 test('parses a successful list payload and associates names only after locating the exact submission id', async () => {
