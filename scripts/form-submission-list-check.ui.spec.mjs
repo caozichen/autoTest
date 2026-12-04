@@ -5,6 +5,8 @@ import { buildAdminApiPath, detailFieldRows, isTargetFeedbackReadRequest, parseF
 import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel } from './support/submission-management-enhancements.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { parseSearchSamples } from './support/submission-search-samples.mjs'
+import { checkSubmissionReadState } from './support/submission-read-state.mjs'
+import { supportsSubmissionWorkflow } from './support/submission-workflow-fixture.mjs'
 import { clickWhenReady, observeUiReadiness } from './support/ui-readiness.mjs'
 import { scaleTimeout } from './support/environment-timeouts.mjs'
 import { expect as flowExpect } from './support/environment-timeouts.mjs'
@@ -1462,7 +1464,16 @@ function assertNetworkEvidence(networkEvidence, apiOrigin, apiPathPrefix) {
   ).toBeGreaterThan(0)
 }
 
-export async function run({
+export async function run(options) {
+  const result = await checkSubmissionList(options)
+  if (!supportsSubmissionWorkflow(options)) return result
+
+  // The main list check owns the upstream form and its write guard. Bulk marking uses fresh fixtures.
+  const feedbackReadState = await checkSubmissionReadState(options)
+  return { ...result, feedbackReadState }
+}
+
+async function checkSubmissionList({
   scriptId = SCRIPT_ID,
   siteBaseUrl,
   apiBaseUrl,

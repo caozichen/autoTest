@@ -49,6 +49,7 @@ import {
 
 const NAVIGATION_TIMEOUT_MS = 45_000
 const ACTION_TIMEOUT_MS = 30_000
+const HEADER_IMAGE_TIMEOUT_MS = 10_000
 const LIST_RESPONSE_DRAIN_TIMEOUT_MS = 5_000
 const TIMED_PROMOTION_PHASE = '发布推广设置 timed'
 const LIST_BOOTSTRAP_PATHS = new Set([
@@ -162,6 +163,22 @@ export function emailTestContent(title, formId, siteBaseUrl) {
   }
 }
 
+export async function assertMailHeaderImageLoaded(page, form, { index, signal,
+  timeoutMs = scaleTimeout(HEADER_IMAGE_TIMEOUT_MS, { hongKongMs: 15_000 }) } = {}) {
+  const header = form?.theme_config?.header_image
+  const imageUrl = header?.image?.url?.trim()
+  if (Number(header?.hidden) === 1 || !imageUrl) return
+
+  await expect.poll(async () => {
+    throwIfRunAborted(signal)
+    return page.locator('.runtime-renderer .form-header-img img').evaluateAll((images, expectedSource) => {
+      const expectedUrl = new URL(expectedSource, document.baseURI).href
+      return images.some(image => image.currentSrc === expectedUrl && image.complete && image.naturalWidth > 0)
+    }, imageUrl)
+  }, { message: `第 ${index} 次公开填写的表头图应在提交前加载完成（${imageUrl}）`, timeout: timeoutMs }).toBe(true)
+  throwIfRunAborted(signal)
+}
+
 async function submitOneEmail({ browser, siteBaseUrl, formId, title, revisionNo, fieldKeys,
   email, index, ignoreHTTPSErrors, artifactWriter, logger, signal,
   recordApiResponse, recordResourceResponse, closePeriodBeforeSubmit, tips, expectedRedirect }) {
@@ -248,6 +265,7 @@ async function submitOneEmail({ browser, siteBaseUrl, formId, title, revisionNo,
       flowExpect(authorizationLeaks, '截止校验期间公开请求不得带后台凭证').toEqual([])
       return
     }
+    await assertMailHeaderImageLoaded(page, form, { index, signal })
     observer.setPhase(`邮箱 ${index}：提交及结果`)
     stopPreservingSubmission = await preserveMutationResponseBeforeNavigation(page, {
       origin: publicOrigin, path: `/f/form/${formId}/submission`,

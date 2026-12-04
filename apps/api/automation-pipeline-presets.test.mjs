@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import catalog from '../../config/automation-pipelines.json' with { type: 'json' }
 import { importAutomationPipelines } from '../../scripts/import-automation-pipelines.mjs'
+import { supportsSubmissionWorkflow } from '../../scripts/support/submission-workflow-fixture.mjs'
 import { AppSettingsStore } from './app-settings-store.mjs'
 import { createRunnerServer } from './server.mjs'
 
@@ -25,12 +26,12 @@ async function fixture(t) {
   return { store, runnerUrl: `http://127.0.0.1:${runner.address().port}` }
 }
 
-test('six portable presets reference registered scripts and earlier outputs, with concurrency last in each smoke run', async () => {
+test('all three smoke presets share the feedback checks and use the mainland publisher only for mainland', async () => {
   assert.equal(catalog.pipelines.length, 6)
   assert.doesNotMatch(JSON.stringify(catalog), /Bearer|Authorization|password|session|token/i)
   for (const [index, pipeline] of catalog.pipelines.entries()) {
     const previous = new Set()
-    assert.equal(pipeline.steps.length, index < 3 ? 7 : 4)
+    assert.equal(pipeline.steps.length, index < 3 ? 8 : 4)
     for (const step of pipeline.steps) {
       const script = JSON.parse(await readFile(new URL(`../../config/scripts/${step.scriptId}.json`, import.meta.url), 'utf8'))
       assert.equal(script.enabled, true)
@@ -38,9 +39,33 @@ test('six portable presets reference registered scripts and earlier outputs, wit
       for (const mapping of step.parameterMappings) assert.ok(previous.has(mapping.sourceScriptId))
       previous.add(step.scriptId)
     }
-    if (index < 3) assert.deepEqual(pipeline.steps.at(-1), { scriptId: 'form-edit-concurrency', parameterMappings: [
-      { sourceScriptId: pipeline.steps[0].scriptId, sourcePath: 'formId', targetKey: 'FORM_ID' },
-    ] })
+    if (index < 3) {
+      const publishScript = index === 1 ? 'form-all-fields-publish-mainland' : 'form-all-fields-publish'
+      assert.equal(pipeline.steps[0].scriptId, publishScript)
+      assert.equal(previous.has('form-all-fields-publish-mainland'), index === 1)
+      assert.equal(pipeline.steps[4].scriptId, 'form-submission-list-check')
+      assert.deepEqual(pipeline.steps[6], { scriptId: 'form-submission-history-import', parameterMappings: [] })
+      assert.deepEqual(pipeline.steps[7], { scriptId: 'form-edit-concurrency', parameterMappings: [
+        { sourceScriptId: publishScript, sourcePath: 'formId', targetKey: 'FORM_ID' },
+      ] })
+    } else {
+      assert.equal(previous.has('form-submission-history-import'), false)
+    }
+  }
+})
+
+test('feedback workflows accept the three smoke environments and reject mismatched origins', () => {
+  for (const [environmentCode, origin] of [
+    ['TEST', 'https://lx.admin.lingxi.tech'],
+    ['CN_PROD', 'https://prodcntest.admin.lingxi360.com'],
+    ['HK_PROD', 'https://prodtest.admin.lxi.hk'],
+  ]) {
+    const options = { environmentCode, siteBaseUrl: `${origin}/`, apiBaseUrl: `${origin}/api` }
+    assert.equal(supportsSubmissionWorkflow(options), true, environmentCode)
+    assert.equal(supportsSubmissionWorkflow({ ...options, environmentCode: 'UNKNOWN' }), false)
+    assert.equal(supportsSubmissionWorkflow({ ...options, siteBaseUrl: 'https://another.example' }), false)
+    assert.equal(supportsSubmissionWorkflow({ ...options, apiBaseUrl: `${origin}/other-api` }), false)
+    assert.equal(supportsSubmissionWorkflow({ ...options, apiBaseUrl: 'https://another.example/api' }), false)
   }
 })
 

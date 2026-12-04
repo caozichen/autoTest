@@ -1215,6 +1215,7 @@ export async function run({
   prepareContactFields = initializeContactFields,
   configureContactSettings = ensureIgnoreStrategyInSettings,
   configureAdditionalSettings = configurePostCollectionSettings,
+  assertPublishedAdditionalSettings,
   inspectPublishedPreview = inspectSettingsPreview,
 } = {}) {
   if (!siteBaseUrl) throw new Error('运行环境必须提供 Web 基址')
@@ -1501,9 +1502,12 @@ export async function run({
     assertChoiceEnhancementPersistence(formDetailResponse?.data?.items ?? formDetailResponse?.data?.form?.items ?? [],
       enhancementChoices, '选择题发布后独立回读')
     if (settings) {
+      const publishedForm = formDetailResponse?.data?.form ?? formDetailResponse?.data
       const templates = await fetchFormDetail(page, apiBaseUrl, formId, authorization, 'notification/template')
-      settings.publishedNotifications = assertStoredSettings(formDetailResponse?.data?.form ?? formDetailResponse?.data,
-        settings, { published: true, notificationTemplates: templates.data })
+      settings.publishedNotifications = assertStoredSettings(publishedForm, settings, {
+        published: true, notificationTemplates: templates.data,
+      })
+      assertPublishedAdditionalSettings?.(publishedForm, settings)
       if (artifactWriter) await artifactWriter.writeFile('form-settings.json', JSON.stringify(settings, null, 2), {
         encoding: 'utf8', type: 'attachment', mimeType: 'application/json',
       })

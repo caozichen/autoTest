@@ -4,7 +4,7 @@
     {
       "id": "2e662bbe-1250-41c2-b7f4-dcb912d2561a",
       "name": "测试表单冒烟测试",
-      "description": "验证七个脚本在测试环境与生产环境共用实现，包含共享草稿编辑并发检查。",
+      "description": "运行表单冒烟，覆盖未读筛选与全部标读、历史反馈批量导入和共享草稿编辑并发检查。",
       "steps": [
         {
           "scriptId": "form-all-fields-publish",
@@ -71,6 +71,10 @@
           ]
         },
         {
+          "scriptId": "form-submission-history-import",
+          "parameterMappings": []
+        },
+        {
           "scriptId": "form-edit-concurrency",
           "parameterMappings": [
             {
@@ -82,12 +86,12 @@
         }
       ],
       "createdAt": "2026-09-10T10:14:00.209Z",
-      "updatedAt": "2026-10-21T03:44:44.887Z"
+      "updatedAt": "2026-12-04T02:50:00.000Z"
     },
     {
       "id": "a75410a9-5ca4-46da-bed5-003fcf1a5680",
       "name": "内地表单冒烟测试",
-      "description": "创建全题型表单，检查公开填写、提报列表、后台手动创建及多语言翻译。",
+      "description": "运行内地表单冒烟，覆盖微信 OpenID 判重联动、未读筛选与全部标读、历史反馈批量导入和共享草稿编辑并发检查。",
       "steps": [
         {
           "scriptId": "form-all-fields-publish-mainland",
@@ -154,6 +158,10 @@
           ]
         },
         {
+          "scriptId": "form-submission-history-import",
+          "parameterMappings": []
+        },
+        {
           "scriptId": "form-edit-concurrency",
           "parameterMappings": [
             {
@@ -165,12 +173,12 @@
         }
       ],
       "createdAt": "2026-09-10T09:52:57.069Z",
-      "updatedAt": "2026-10-21T03:44:44.887Z"
+      "updatedAt": "2026-12-04T02:50:00.000Z"
     },
     {
       "id": "af05c1fd-1eab-452f-873d-13e2ebc13583",
       "name": "香港表单冒烟测试",
-      "description": "創建填寫表單",
+      "description": "執行香港表單冒煙測試，涵蓋未讀篩選與全部標為已讀、歷史回饋批量匯入及共用草稿編輯並發檢查。",
       "steps": [
         {
           "scriptId": "form-all-fields-publish",
@@ -237,6 +245,10 @@
           ]
         },
         {
+          "scriptId": "form-submission-history-import",
+          "parameterMappings": []
+        },
+        {
           "scriptId": "form-edit-concurrency",
           "parameterMappings": [
             {
@@ -248,7 +260,7 @@
         }
       ],
       "createdAt": "2026-08-24T03:26:14.843Z",
-      "updatedAt": "2026-10-21T03:44:44.887Z"
+      "updatedAt": "2026-12-04T02:50:00.000Z"
     },
     {
       "id": "84f0585f-5ac2-4c21-84fc-e4eaecbe5167",

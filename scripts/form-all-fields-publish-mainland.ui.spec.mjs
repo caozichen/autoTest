@@ -10,6 +10,10 @@ import { expect as flowExpect, scaleTimeout } from './support/environment-timeou
 import { openFormSettingsMenu } from './support/form-navigation.mjs'
 import { configurePostCollectionSettings } from './support/form-post-collection-settings.mjs'
 import { assertClassificationTagOptionsAvailable } from './support/form-settings-channels.mjs'
+import {
+  assertPublishedOpenIdDeduplication,
+  checkMainlandOpenIdDeduplication,
+} from './support/mainland-openid-deduplication.mjs'
 
 // Both mainland entry points create a new, unconfigured ordinary form. The
 // restored onboarding dialog must finish even if preset fields render first.
@@ -50,11 +54,13 @@ export function assertMainlandClassificationTagOptionsAvailable(selectedCategory
 }
 
 export async function configureMainlandAdditionalSettings(options) {
-  return configurePostCollectionSettings(options, {
+  const openIdDeduplication = await checkMainlandOpenIdDeduplication(options)
+  const settings = await configurePostCollectionSettings(options, {
     assertClassificationTagOptionsAvailable: assertMainlandClassificationTagOptionsAvailable,
     signatoryEnabled: false,
     systemFeedbackEnabled: true,
   })
+  return { ...settings, openIdDeduplication }
 }
 
 // Share field, upload, save, publish and contract checks. Mainland customizes
@@ -65,6 +71,7 @@ export async function run(options, workflowOverrides = {}) {
     prepareContactFields: initializeMainlandContactFields,
     configureContactSettings: configureMainlandContactSettings,
     configureAdditionalSettings: configureMainlandAdditionalSettings,
+    assertPublishedAdditionalSettings: (form, settings) => assertPublishedOpenIdDeduplication(form, settings.openIdDeduplication),
     ...workflowOverrides,
   })
 }

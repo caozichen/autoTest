@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import {
   TEST_EMAILS,
   FORM_SUBTITLE,
   assertContactItems,
   assertContactSubmissionPayload,
+  assertMailHeaderImageLoaded,
   emailTestContent,
   recordMailAdminApiResponse,
 } from '../../scripts/form-email-five-submit.ui.spec.mjs'
 import { createFormSettingsContent } from '../../scripts/support/form-settings-content.mjs'
 import { assertSubmissionPeriod, createPeriodRegression, resolveSubmissionPeriod } from '../../scripts/support/form-submission-period.mjs'
+import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
+import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
 import { resolveScriptEntryUrl, validateScriptConfig } from './script-config-repository.mjs'
+import { ONE_PIXEL_PNG } from './support/form-all-fields-submit-full-run-fixture.mjs'
 
 const fieldKeys = { username: 'username_1', mobile: 'mobile_1', email: 'email_1' }
 const contactItems = Object.entries(fieldKeys).map(([type_code, item_key]) => ({
@@ -49,6 +54,66 @@ test('contact-only form requires the three original contact fields', () => {
     ...contactItems.slice(0, 2),
     { ...contactItems[2], rule_config: { required: { enabled: 2 } } },
   ], '测试'))
+})
+
+test('waits for the configured public header image and records failed decoding without aborting', async t => {
+  const browser = await launchGoogleChrome()
+  let releaseImage
+  const imageGate = new Promise(resolve => { releaseImage = resolve })
+  t.after(async () => {
+    releaseImage()
+    await browser.close()
+  })
+  const page = await browser.newPage()
+  const base = 'http://header-image-fixture.test'
+  const slowImage = base + '/slow.png'
+  const brokenImage = base + '/broken.png'
+  const unrelatedImage = 'data:image/png;base64,' + ONE_PIXEL_PNG.toString('base64')
+  await page.route(slowImage, async route => {
+    await imageGate
+    await route.fulfill({ status: 200, contentType: 'image/png', body: ONE_PIXEL_PNG })
+  })
+  await page.route(brokenImage, route => route.fulfill({
+    status: 200, contentType: 'image/png', body: 'invalid PNG bytes',
+  }))
+  const assertions = []
+  const options = { index: 1, signal: new AbortController().signal, timeoutMs: 1_500 }
+  const checkHeader = (url, hidden = 2) => runWithAssertionRecorder(
+    'form-email-five-submit', assertion => assertions.push(assertion),
+    () => assertMailHeaderImageLoaded(page, {
+      theme_config: { header_image: { hidden, image: { url } } },
+    }, options),
+  )
+  const body = url => `<div class="runtime-renderer">
+    <div class="form-header-img"><img src="${url}"></div>
+    <img src="${unrelatedImage}">
+  </div>`
+
+  await page.setContent(body(slowImage), { waitUntil: 'domcontentloaded' })
+  const header = page.locator('.form-header-img img')
+  assert.equal(await header.evaluate(image => image.complete), false)
+  let headerCheckFinished = false
+  const pendingCheck = checkHeader(slowImage).then(() => { headerCheckFinished = true })
+  await delay(100)
+  const finishedBeforeLoad = headerCheckFinished
+  releaseImage()
+  await pendingCheck
+  assert.equal(finishedBeforeLoad, false)
+  assert.equal(await header.evaluate(image => image.complete && image.naturalWidth > 0), true)
+  assert.ok(assertions.some(assertion => assertion.status === 'passed'))
+  assert.ok(assertions.every(assertion => assertion.status === 'passed'))
+
+  assertions.length = 0
+  await page.setContent(body(brokenImage))
+  assert.equal(await header.evaluate(image => image.complete && image.naturalWidth === 0), true)
+  await checkHeader(brokenImage)
+  assert.ok(assertions.some(assertion => assertion.status === 'failed'))
+
+  assertions.length = 0
+  await page.setContent('<div class="runtime-renderer"></div>')
+  await checkHeader(slowImage, 1)
+  await checkHeader(undefined)
+  assert.deepEqual(assertions, [])
 })
 
 test('temporarily records only the four incomplete TEST list reads as warnings', () => {

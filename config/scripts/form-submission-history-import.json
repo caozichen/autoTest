@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "revision": 2,
+  "id": "form-submission-history-import",
+  "name": "历史反馈批量导入",
+  "description": "在测试、内地或香港环境新建独立表单，检查模板字段与题组、空文件和错误预检、六列错误工作簿、确认与写入、批次筛选及答卷回读、幂等与历史编号判重。",
+  "directory": "scripts",
+  "entryFile": "form-submission-history-import.ui.spec.mjs",
+  "timeoutMs": 240000,
+  "enabled": true,
+  "inputParameters": [
+    {
+      "id": "submission-history-import-admin-locale",
+      "key": "ADMIN_LOCALE",
+      "value": "zh-CN",
+      "description": "后台语言，支持 zh-CN、zh-HK、en-US。"
+    }
+  ],
+  "responseVariableBindings": [],
+  "tags": [
+    "Playwright",
+    "UI",
+    "反馈导入"
+  ],
+  "createdAt": "2026-12-03T10:30:00.000Z",
+  "updatedAt": "2026-12-04T02:53:50.000Z"
+}

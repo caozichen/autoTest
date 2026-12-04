@@ -4,7 +4,7 @@ AutoTest 是一个本地优先的自动化测试管理平台。v1.1 提供 Vue 3
 
 更新历史和各阶段验证结果见 [UPDATELOG.md](UPDATELOG.md)。
 
-1119 迭代沿用七步表单冒烟和四步邮件管理回归。表单脚本覆盖新版创建入口、选项计分与提报总分排序，邮件脚本增加填报时间段校验。1112 的选项名额、补充信息、结果展示和复制继承检查继续在原有流程中执行。
+测试、内地和香港的表单冒烟均为八步，覆盖未读筛选、全部标读和历史反馈批量导入。微信 OpenID 判重联动随内地全题型表单发布验证。三套邮件管理回归均为四步，五次公开填写在提交前检查当前表头图的加载状态。
 
 ## 核心功能
 
@@ -134,21 +134,22 @@ Token 保存在本机项目 `data/app-settings/settings.json` 中（未加密，
 
 ## 已注册脚本
 
-注册清单以 `config/scripts/*.json` 为准，当前共 13 个。完整环境回归使用其中 7 个，创建表单步骤根据环境二选一；邮件测试、表单复制、模板管理及搜索分类脚本可独立运行。
+注册清单以 `config/scripts/*.json` 为准，当前共 14 个。每套表单冒烟包含 8 个步骤，创建表单入口随环境选择。历史反馈批量导入、邮件测试、表单复制、模板管理及搜索分类脚本均可独立运行。
 
 | 脚本 ID | 当前名称 | 入口（均位于 `scripts/`） | 行为与前置条件 |
 | --- | --- | --- | --- |
 | `form-all-fields-publish` | 创建完整表单 | `form-all-fields-publish.ui.spec.mjs` | 测试、香港环境创建三页全题型表单，配置必填、限制、级联、题组联系人、头图与配色，保存发布并校验列表；输出 `formId`、`formContract`。 |
-| `form-all-fields-publish-mainland` | 创建完整表单（内地版） | `form-all-fields-publish-mainland.ui.spec.mjs` | 完成内地首次联系人收录弹窗及“忽略，不替换”确认，适配缺少全局设置菜单的流程，共用全题型创建与输出契约。 |
+| `form-all-fields-publish-mainland` | 创建完整表单（内地版） | `form-all-fields-publish-mainland.ui.spec.mjs` | 适配内地联系人收录设置，并在本轮草稿中验证微信 OpenID 判重与「仅微信环境打开」的双向联动，发布前恢复设置并在发布后回读。 |
 | `form-email-five-submit` | 邮件测试表单：五邮箱填写 | `form-email-five-submit.ui.spec.mjs` | 创建仅含必填联系人三题的表单，在消息及触达配置提交成功邮件，发布后用五个指定邮箱各提交一次；输出表单契约和五笔提报。 |
 | `form-email-five-submit-mainland` | 邮件测试表单：五邮箱填写（内地版） | `form-email-five-submit-mainland.ui.spec.mjs` | 共用邮件配置、发布与五次提交校验，适配内地联系人初始化及全局收录设置差异。 |
 | `form-copy-delete-archive` | 表单复制-删除归档 | `form-copy-delete-archive.ui.spec.mjs` | 默认使用测试环境已发布表单 `lg2wd5`；验证源表单只有归档而无删除，复制并发布第一份，再复制同名草稿并删除第二份。可用 `FORM_ID` 覆盖源表单；第一次已发布副本会保留。 |
 | `form-save-template-management` | 表单存为模板-系统模板管理 | `form-save-template-management.ui.spec.mjs` | 默认以 `lg2wd5` 存为模板，验证类型、名称、备注、置顶置底及改名，再用修改后的模板创建并发布表单问卷，最后删除本次模板并确认已发布表单保留；输出模板与新表单 ID。 |
 | `form-activity-search-category` | 表单活动搜索项及分类 | `form-activity-search-category.ui.spec.mjs` | 通过自定义栏位启用并回读八个搜索项及关联基础栏位，逐项验证搜索和“仅看我的”的请求与列表结果；新增分类、在列表选择、删除本次分类并恢复全部分类。 |
 | `form-lpxavn-submit` | 填写指定表单 | `form-lpxavn-submit.ui.spec.mjs` | 使用动态 `FORM_ID` 与 `FORM_CONTRACT`，完整填写三页表单并检查边界、分页、上传与载荷；契约含数量限制时再次完整填写并验证满额拦截，输出首次成功记录及 `quotaCheck`。 |
-| `form-submission-list-check` | 检查提报列表 | `form-submission-list-check.ui.spec.mjs` | 使用本次填写输出定位后台提报，检查详情、全部基础及检索字段、模糊搜索、联系人、顶部名称和标签；同时校验业务接口与站内资源。 |
+| `form-submission-list-check` | 检查提报列表 | `form-submission-list-check.ui.spec.mjs` | 使用本次填写输出核对提报详情、检索字段与联系人信息。三套表单冒烟另用独立表单验证未读筛选、全部标读和跨表隔离。 |
 | `form-all-fields-submit` | 检查并编辑提报信息 | `form-all-fields-submit.ui.spec.mjs` | 编辑 `FORM_ID`、`SUBMISSION_ID` 指定的已有提报并刷新回读；默认原答案保存，可显式配置普通输入字段的真实修改。 |
 | `form-submission-reply-create` | 手动创建提报信息 | `form-submission-reply-create.ui.spec.mjs` | 在后台加载动态表单，检查创建态、空表必填与格式边界，填写全部题型，验证唯一创建请求、载荷、详情跳转及回显；输出 `submissionId`。 |
+| `form-submission-history-import` | 历史反馈批量导入 | `form-submission-history-import.ui.spec.mjs` | 在当前环境新建独立表单，验证 XLSX 模板、预检、错误明细、导入批次、反馈回读及历史编号判重，完成后归档专项表单。 |
 | `form-edit-concurrency` | 共享草稿编辑并发检查 | `form-edit-concurrency.ui.spec.mjs` | 两个独立 API 客户端检查旧令牌保存及发布冲突，回读核对草稿、发布态并恢复头图开关。 |
 | `form-multilingual-translation-publish` | 设置校验表单多语言翻译 | `form-multilingual-translation-publish.ui.spec.mjs` | 为简体中文原文启用繁体中文与 English，执行 AI 翻译、保存回读、完成发布、分享及公开页三语言校验；标准 AI 等待 10 分钟、总超时 15 分钟。 |
 
@@ -318,6 +319,8 @@ AI 翻译等待参数 `AI_TRANSLATION_TIMEOUT_MS` 默认配置为 600000（10 �
 
 两个邮件版本均通过页面开启填报开始／结束时间，默认北京时间昨天 00:00:00 开始、七天后 23:59:59 结束；也可用 `SUBMISSION_START_TIME`、`SUBMISSION_END_TIME` 提供 `YYYY-MM-DD HH:mm:ss`。配置时间必须包含当前时间，供五次真实填写及后续“填报中”搜索。保存与发布后独立回读时间配置和列表起止时间，输出 `submissionPeriod`。
 
+每次成功提交前，脚本按公开配置定位启用的表头图，等待当前图片加载完成并确认图片有效宽度大于零。等待发生在推广跳转计时开始前。图片加载和网络错误仍按原有断言记录。
+
 搜索脚本传入 `FORM_ID` 时，八项搜索统一使用该目标表单，并核对每项结果包含该 ID。“填报中／填報中”查询同时发送 `filter[time_range]=in_progress` 和本次表单截止日期的 `filter[end_time_between]`，逐条核对状态与截止日期，并要求命中目标表单；截止日期单项仍独立查询，日期取自该表单实际 `end_time`。目标不满足条件时直接失败，不替换为其他历史样本。未传 `FORM_ID` 的独立运行仍可从环境寻找填报中且有截止时间的样本。分类部分沿用新增、选择、删除分类与恢复全部分类的检查，不修改源表单分类归属。
 
 ## 三环境自动化配置
@@ -325,15 +328,21 @@ AI 翻译等待参数 `AI_TRANSLATION_TIMEOUT_MS` 默认配置为 600000（10 �
 自动化配置不再绑定固定环境。在页面上方选择本次运行环境，所有步骤使用同一环境和登录态。
 已有的测试、内地和香港配置可以分别命名为“测试表单冒烟测试”“内地表单冒烟测试”“香港表单冒烟测试”。
 仓库提供这三套配置及三套邮件管理配置，克隆后按下文命令导入，不会自动覆盖本机已有配置。
-三个现有配置均为七步，最后一步为“共享草稿编辑并发检查”，使用各自第一步创建的本轮表单。
+测试、内地、香港的表单冒烟均为八步。第五步“检查提报列表”另用独立样本验证未读筛选与全部标读，第七步“历史反馈批量导入”新建并归档专项表单。第八步“共享草稿编辑并发检查”使用各自第一步创建的本轮表单。微信 OpenID 判重联动仅在内地配置的第一步执行。
 
-| 环境 | 创建表单步骤 | 后续共用步骤 |
+- **未读筛选与全部标读**覆盖两页共 22 条反馈、取消与确认、筛选范围之外的记录，以及对照表单的未读状态。专项表单和对照表单在本轮结束后归档。
+- **历史反馈批量导入**覆盖模板和题组、错误预检与明细下载、两条有效记录的导入与详情回读、重复确认和历史编号判重。三地均关闭本轮导入的联系人收录选项。
+- **微信 OpenID 判重联动**在内地机构的本轮草稿验证判重规则与「仅微信环境打开」，检查机构能力对应的限制，并回读发布后状态。
+
+| 环境 | 创建表单步骤 | 后续步骤 |
 | --- | --- | --- |
-| 测试（`TEST`） | `form-all-fields-publish` | 设置校验表单多语言翻译（含发布） → 手动创建提报信息 → 填写指定表单（首次成功、第二次满额拦截） → 检查提报列表 → 检查并编辑提报信息 → 共享草稿编辑并发检查 |
-| 内地生产（`CN_PROD`） | `form-all-fields-publish-mainland` | 同上 |
-| 香港生产（`HK_PROD`） | `form-all-fields-publish` | 同上 |
+| 测试（`TEST`） | `form-all-fields-publish` | 设置校验表单多语言翻译（含发布） → 手动创建提报信息 → 填写指定表单（首次成功、第二次满额拦截） → 检查提报列表 → 检查并编辑提报信息 → 历史反馈批量导入 → 共享草稿编辑并发检查 |
+| 内地生产（`CN_PROD`） | `form-all-fields-publish-mainland` | 同测试配置的后续步骤 |
+| 香港生产（`HK_PROD`） | `form-all-fields-publish` | 同测试配置的后续步骤 |
 
-近期真实环境验证：2026-11-04 TEST 冒烟七步与邮件管理四步共 11/11 通过、19,778 条断言通过；最新备注入口另完成提报列表定向回归，见[脚本适配报告](docs/2026-11-04-script-adaptation-test.md)。2026-11-05 分享页适配后 TEST 冒烟七步通过、17,975 条断言通过，最终默认短链断言另在两个表单复核，见[分享页适配报告](docs/2026-11-05-share-link-order.md)。同日香港两套配置共 11/11 通过、19,728 条断言通过，见[香港批次监控报告](docs/2026-11-05-current-batches-monitor.md)。这些结果对应各报告所列基线，本次没有新增内地真实环境回归；默认编辑模式仅验证原答案保存回读，邮件实际送达仍需另行核验。
+2026-12-04，测试环境的历史反馈导入与未读专项、内地和香港的八步表单冒烟，以及三地四步邮件回归均有全通过批次。后续生产环境批次的资源异常与覆盖情况见 [更新日志](UPDATELOG.md)。
+
+2026-11-04 TEST 七步冒烟与四步邮件回归共 11/11 通过、19,778 条断言通过，另完成提报列表备注入口定向回归。2026-11-05 TEST 七步冒烟 17,975 条断言通过，香港两套配置共 11/11 通过、19,728 条断言通过。各轮的版本和验证范围见 [脚本适配报告](docs/2026-11-04-script-adaptation-test.md)、[分享页适配报告](docs/2026-11-05-share-link-order.md) 和 [香港批次监控报告](docs/2026-11-05-current-batches-monitor.md)。
 
 历史 1029 迭代适配后的 2026-10-30 顺序回归中，TEST、CN_PROD 各七步通过；HK_PROD 在英文翻译回读阶段超时，后五步跳过，见[三环境监控报告](docs/2026-10-30-three-environments-monitor.md)。随后独立启动的香港批次 `RUN-20261030-A270BD` 七步全部执行，六步通过、多语言部分通过：英文用户协议残留 `issue定位`，同一文本在四个检查点触发八条失败断言，接口及资源全部成功，见[香港后续批次报告](docs/2026-10-30-run-a270bd-monitor.md)。后续通过原超时阶段不代表旧超时根因已修复。
 
@@ -348,14 +357,15 @@ AI 翻译等待参数 `AI_TRANSLATION_TIMEOUT_MS` 默认配置为 600000（10 �
 | 填写指定表单 | 多语言步骤：`formId`；创建步骤：`formContract` | `FORM_ID`、`FORM_CONTRACT` |
 | 检查提报列表 | 填写步骤：`formId`、`submissionId`、`submissionAssertions` | `FORM_ID`、`SUBMISSION_ID`、`SUBMISSION_ASSERTIONS` |
 | 检查并编辑提报信息 | 填写步骤：`formId`、`submissionId`、`submissionAssertions` | `FORM_ID`、`SUBMISSION_ID`、`SUBMISSION_ASSERTIONS` |
-| 共享草稿编辑并发检查（第七步） | 创建步骤：`formId` | `FORM_ID` |
+| 历史反馈批量导入（第七步） | 无需前序输出 | 无需映射 |
+| 共享草稿编辑并发检查（第八步） | 创建步骤：`formId` | `FORM_ID` |
 
 每个来源只能选当前步骤之前的脚本，调整顺序后需检查映射。内地配置切换创建脚本时，也需把映射来源改为 `form-all-fields-publish-mainland`。
 运行前检查脚本是否启用、环境是否可用以及登录态是否有效。环境、流程和 Tab 偏好保存在 `data/app-settings/`，不会随 Git 提交；换电脑时单独迁移此目录即可恢复配置，导入的 Token 仍需确认是否有效。
 
 ### 导入仓库中的自动化配置
 
-`config/automation-pipelines.json` 包含三套七步冒烟配置和三套四步邮件管理配置，只保存流程名称、步骤及参数映射，不包含环境账号或登录态。先启动本地 Runner，再执行：
+`config/automation-pipelines.json` 包含三套八步冒烟配置和三套四步邮件管理配置，环境账号和登录态由本机 Runner 管理。先启动本地 Runner，再执行：
 
 ```bash
 npm run import:pipelines
@@ -383,7 +393,7 @@ npm run import:pipelines -- --replace
 
 “后台运行批次”面板显示每个批次的环境、当前步骤及停止按钮。配置行的“当前环境状态”对应顶部选中的环境；切换环境只影响之后的启动，已接收的批次继续使用自己的环境快照和登录态。脚本管理中的日志可按环境选择，打开后固定查看所选批次；全部历史结果在“运行记录”中查看。
 
-- 不同环境可同时使用同一个配置或脚本，但创建步骤仍需按上表适配环境。同一环境内，相同配置或含有相同脚本的批次互斥；指向相同 API origin 的环境别名也按同一环境处理。
+- 不同环境可同时运行各自的配置。同一环境内，相同配置或含有相同脚本的批次互斥，指向相同 API origin 的环境别名也按同一环境处理。
 - 同时最多占用三个流水线名额，登录中、执行中、等待保存及重启后待恢复的批次均计入。第四个启动请求返回 429，不自动排队；待一个批次结束后再手动启动。
 - 刷新或关闭管理页面后，Runner 继续调度；重新打开页面可恢复批次状态。Runner 进程退出后按失联恢复规则处理记录，不自动重跑业务操作。
 - 一个批次失败或停止不会取消其他批次。每个批次内部的步骤仍按顺序执行，部分通过继续，执行失败、超时或必需输出缺失则停止后续步骤。

@@ -2505,7 +2505,8 @@ async function inspectDirectOpenButton(page, row, openedUrl, expectedLandingUrl,
     expect(actualUrl.searchParams.get('channel_code'), `${label}直接打开后应保留分享渠道`)
       .toBe(expectedLandingUrl.searchParams.get('channel_code'))
     await completionTracker.waitForPage(popup, `${label}直接打开后关闭弹窗前`)
-    return actualUrl.toString()
+    return popupNavigations[0] === openedUrl.toString()
+      && actualUrl.searchParams.get('channel_code') === expectedLandingUrl.searchParams.get('channel_code')
   } catch (error) {
     expect(false, `${label}直接打开应成功创建并导航公开页：${error instanceof Error ? error.message : String(error)}`)
       .toBe(true)
@@ -2666,12 +2667,8 @@ async function inspectShareSettingsPage({
   await expect(qrImage, '切回后二维码应恢复原链接图片').toHaveAttribute('src', qrState.src)
   await decodeQrImage(qrImage, initialMode.value, `切回后的${initialMode.label}`)
 
-  await inspectDirectOpenButton(page, longRow, longUrl, longUrl, '分享长链', completionTracker)
-  const shortOpenedUrl = await inspectDirectOpenButton(page, shortRow, shortUrl, longUrl, '分享短链', completionTracker)
-  if (shortOpenedUrl) {
-    expect(new URL(shortOpenedUrl).searchParams.get('channel_code'), '短链重定向后应落到同一分享渠道')
-      .toBe(longUrl.searchParams.get('channel_code'))
-  }
+  const longOpened = await inspectDirectOpenButton(page, longRow, longUrl, longUrl, '分享长链', completionTracker)
+  const shortOpened = await inspectDirectOpenButton(page, shortRow, shortUrl, longUrl, '分享短链', completionTracker)
 
   const artifact = await captureEvidence(
     page,
@@ -2679,10 +2676,12 @@ async function inspectShareSettingsPage({
     'screenshots/multilingual-share-settings.png',
     logger,
   )
-  logger('success', '分享设置页长链、短链、二维码、渠道和直接打开已完成验证', {
+  logger(longOpened && shortOpened ? 'success' : 'warning', '分享设置页直接打开验证结果', {
     formId,
     channelCode: longUrl.searchParams.get('channel_code'),
     shortOrigin: shortUrl.origin,
+    longOpened: Boolean(longOpened),
+    shortOpened: Boolean(shortOpened),
   })
   return { artifact, longUrl: longUrl.toString(), shortUrl: shortUrl.toString() }
 }
