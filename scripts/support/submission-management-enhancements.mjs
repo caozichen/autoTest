@@ -3,6 +3,8 @@ import { expect } from './recorded-expect.mjs'
 import { expect as flowExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { clickWhenReady } from './ui-readiness.mjs'
 
+export const SUBMISSION_TIME_VALUE_SELECTOR = '.reply-submitted-at > span:not(.comp-status, .reply-unread-dot)'
+
 export function parseChoiceSupplements(value) {
   if (value === undefined) return undefined
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('choiceSupplements 必须是题目与选项对应的补充文字对象')
@@ -153,7 +155,7 @@ export async function inspectSubmissionSorting(page, { apiBaseUrl, formId, inclu
           : displayed === '' || displayed == null ? '-' : String(displayed)
         const cell = rendered.nth(index).locator('td').nth(columnIndex)
         const value = field === 'created_at'
-          ? cell.locator('.reply-submitted-at > span:not(.comp-status)')
+          ? cell.locator(SUBMISSION_TIME_VALUE_SELECTOR)
             .or(cell.filter({ hasNot: page.locator('.reply-submitted-at') }))
           : cell
         await expect(value,

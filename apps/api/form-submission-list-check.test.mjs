@@ -123,7 +123,7 @@ async function createFixtureRun(t, {
   missingPreparedSamples = false,
   detailPresentation = 'page',
   detailMismatch = '',
-  feedbackRead = false,
+  feedbackReadPresentation = '',
   choiceDropdownBehavior = '',
   channelDropdownBehavior = '',
   remarkAddControl = '',
@@ -138,6 +138,7 @@ async function createFixtureRun(t, {
     groupContactName: `题组联系人${scenario}3859`,
   })
   const token = `Bearer submission-list-${scenario}-sensitive-token`
+  const feedbackRead = Boolean(feedbackReadPresentation)
   if (feedbackRead) {
     fixture.record.is_read = false
     fixture.submissionResponse.data.unread_count = 1
@@ -184,6 +185,7 @@ async function createFixtureRun(t, {
             : '/fixture-assets/submission-list.css',
           injectWriteRequest: scenario === 'write-request' && listDocumentCount === 1,
           detailPresentation,
+          feedbackReadPresentation,
           choiceDropdownBehavior,
           channelDropdownBehavior,
           remarkAddControl,
@@ -321,6 +323,20 @@ async function createFixtureRun(t, {
           .arco-modal { margin: 20px auto; width: 900px; background: white; padding: 16px; }
           .field-group-content { display: grid; grid-template-columns: repeat(4, 1fr); }
           table { width: 100%; }
+          :root { --danger-6: 229, 72, 77; }
+          .reply-submitted-at { position: relative; display: inline-block; white-space: nowrap; }
+          .reply-unread-dot {
+            position: absolute;
+            top: 50%;
+            left: -12px;
+            width: 6px;
+            height: 6px;
+            background-color: rgb(var(--danger-6));
+            border-radius: 50%;
+            transform: translateY(-50%);
+          }
+          .reply-unread-row > .arco-table-td { font-weight: 700; }
+          ${scenario === 'detail-drawer-unread-no-bold' ? '.reply-unread-row > .arco-table-td:last-child { font-weight: 400; }' : ''}
         `)
         return
       }
@@ -437,7 +453,7 @@ test('marks the target feedback read from its detail drawer and continues list c
   const { result, observedRequests, fixture, listDocumentCount } = await createFixtureRun(t, {
     scenario: 'detail-drawer',
     detailPresentation: 'drawer',
-    feedbackRead: true,
+    feedbackReadPresentation: 'badge',
   })
   assert.equal(result.status, 'passed', [result.error, JSON.stringify(failureAssertions(result))].filter(Boolean).join('\n'))
   assert.equal(result.result.detailPresentation, 'drawer')
@@ -451,6 +467,37 @@ test('marks the target feedback read from its detail drawer and continues list c
   assert.ok(result.assertions.some(entry => entry.name === '关闭后提报详情抽屉应消失' && entry.status === 'passed'))
   assert.ok(observedRequests.some(entry => entry.path === `/api/be/form/${fixture.formId}/submission/${fixture.submissionId}`))
   assert.ok(observedRequests.every(entry => !requestUrl(entry).pathname.includes('/preview/reply/')))
+})
+
+test('accepts the localized unread dot and bold row before opening the drawer and clears them after reading', async t => {
+  const { result, fixture, listDocumentCount } = await createFixtureRun(t, {
+    scenario: 'detail-drawer-unread-dot',
+    detailPresentation: 'drawer',
+    feedbackReadPresentation: 'dot',
+  })
+  assert.equal(result.status, 'passed', [result.error, JSON.stringify(failureAssertions(result))].filter(Boolean).join('\n'))
+  assert.equal(result.result.feedbackReadCount, 1)
+  assert.equal(fixture.record.is_read, true)
+  assert.equal(listDocumentCount, 1)
+  for (const assertionName of [
+    '未读反馈应显示红点',
+    '未读反馈的所有单元格应加粗',
+    '已读反馈应移除未读红点',
+    '已读反馈的所有单元格应恢复常规字重',
+  ]) {
+    assert.ok(result.assertions.some(entry => entry.name === assertionName && entry.status === 'passed'), assertionName)
+  }
+})
+
+test('rejects an unread dot row when one table cell is not bold', async t => {
+  const { result, fixture } = await createFixtureRun(t, {
+    scenario: 'detail-drawer-unread-no-bold',
+    detailPresentation: 'drawer',
+    feedbackReadPresentation: 'dot',
+  })
+  assert.equal(result.status, 'failed')
+  assert.match(result.error, /加粗/)
+  assert.equal(fixture.record.is_read, false)
 })
 
 for (const detailMismatch of ['submission', 'form']) {

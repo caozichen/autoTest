@@ -123,6 +123,7 @@ const UI_TEXT = Object.freeze({
     cancel: '取消',
     source: '来源',
     submittedAt: '填报时间',
+    unread: '未读',
     updatedAt: '更新时间',
     revision: '版本号',
     specialCode: '特殊编号',
@@ -152,6 +153,7 @@ const UI_TEXT = Object.freeze({
     cancel: '取消',
     source: '來源',
     submittedAt: '填報時間',
+    unread: '未讀',
     updatedAt: '更新時間',
     revision: '版本號',
     specialCode: '特殊編號',
@@ -181,6 +183,7 @@ const UI_TEXT = Object.freeze({
     cancel: 'Cancel',
     source: 'Source',
     submittedAt: 'Submitted at',
+    unread: 'Unread',
     updatedAt: 'Updated at',
     revision: 'Revision',
     specialCode: 'Special code',
@@ -438,6 +441,7 @@ export function createSubmissionListHtml({
   injectWriteRequest = false,
   omitContactTag = false,
   detailPresentation = 'page',
+  feedbackReadPresentation = '',
   choiceDropdownBehavior = '',
   channelDropdownBehavior = '',
   remarkAddControl = '',
@@ -474,6 +478,7 @@ export function createSubmissionListHtml({
     initialSearch: initiallyCheckedSearches,
     injectWriteRequest,
     detailPresentation,
+    feedbackReadPresentation,
     choiceDropdownBehavior,
     channelDropdownBehavior,
     remarkAddControl,
@@ -804,22 +809,31 @@ export function createSubmissionListHtml({
           const itemKey = basicKey.slice(4)
           return record.answers?.find((answer) => answer.item_key === itemKey)?.answer ?? '-'
         }
-        return '<tr class="arco-table-tr" data-submission-id="' + escapeText(record.id || record.submission_id) + '">'
-          + columns.map((field) => {
-            const value = escapeText(answerFor(field.key))
-            if (field.key === 'created_at' && typeof record.is_read === 'boolean') {
-              const className = record.is_read ? 'disabled' : 'failed reply-unread-tag'
-              return '<td><div class="reply-submitted-at"><span class="comp-status ' + className + '">'
-                + (record.is_read ? '已读' : '未读') + '</span><span>' + value + '</span></div></td>'
+        const usesUnreadDot = model.feedbackReadPresentation === 'dot'
+        const unread = record.is_read === false
+        const rowClass = usesUnreadDot && unread ? 'arco-table-tr reply-unread-row' : 'arco-table-tr'
+        const cellContent = (field) => {
+          const value = escapeText(answerFor(field.key))
+          if (field.key === 'created_at' && typeof record.is_read === 'boolean') {
+            if (usesUnreadDot) {
+              const dot = unread ? '<span class="reply-unread-dot" role="img" aria-label="'
+                + escapeText(model.ui.unread) + '"></span>' : ''
+              return '<div class="reply-submitted-at">' + dot + '<span>' + value + '</span></div>'
             }
-            if (field.key !== 'dyn_remark' || !model.remarkAddControl) return '<td>' + value + '</td>'
-            const add = model.remarkAddControl === 'link'
-              ? '<a class="arco-link submission-remark-add">点击添加</a>'
-              : '<button type="button" class="submission-remark-add" aria-label="添加备注">添加备注</button>'
-            return '<td><div class="submission-remark-list"><span class="submission-remark-text">'
-              + value + '</span>' + add + '</div></td>'
-          }).join('')
-          + '<td><button type="button" aria-label="' + escapeText(model.ui.view) + '" data-view-submission="'
+            const className = record.is_read ? 'disabled' : 'failed reply-unread-tag'
+            return '<div class="reply-submitted-at"><span class="comp-status ' + className + '">'
+              + (record.is_read ? '已读' : '未读') + '</span><span>' + value + '</span></div>'
+          }
+          if (field.key !== 'dyn_remark' || !model.remarkAddControl) return value
+          const add = model.remarkAddControl === 'link'
+            ? '<a class="arco-link submission-remark-add">点击添加</a>'
+            : '<button type="button" class="submission-remark-add" aria-label="添加备注">添加备注</button>'
+          return '<div class="submission-remark-list"><span class="submission-remark-text">'
+            + value + '</span>' + add + '</div>'
+        }
+        return '<tr class="' + rowClass + '" data-submission-id="' + escapeText(record.id || record.submission_id) + '">'
+          + columns.map((field) => '<td class="arco-table-td">' + cellContent(field) + '</td>').join('')
+          + '<td class="arco-table-td"><button type="button" aria-label="' + escapeText(model.ui.view) + '" data-view-submission="'
           + escapeText(record.id || record.submission_id) + '">' + escapeText(model.ui.view) + '</button></td></tr>'
       }).join('')
       byId('list-total').textContent = model.ui.total.replace('{count}', String(state.submissions.length))

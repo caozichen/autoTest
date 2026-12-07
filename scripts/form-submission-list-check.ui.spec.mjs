@@ -2,7 +2,7 @@ import { isTestFaviconResource } from '../shared/form-environment.mjs'
 import { assertSubmissionScore } from './support/form-scoring.mjs'
 import { checkAttachmentDownload, checkContactNotification, checkRevisionComparison } from './support/submission-release-checks.mjs'
 import { buildAdminApiPath, detailFieldRows, isTargetFeedbackReadRequest, parseFieldIdentities } from './support/submission-detail-fields.mjs'
-import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel } from './support/submission-management-enhancements.mjs'
+import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel, SUBMISSION_TIME_VALUE_SELECTOR } from './support/submission-management-enhancements.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { parseSearchSamples } from './support/submission-search-samples.mjs'
 import { checkSubmissionReadState } from './support/submission-read-state.mjs'
@@ -35,6 +35,8 @@ const QUERY_PATTERN = /^(?:查询|查詢|搜索|搜尋|Search|Query)$/i
 const RESET_PATTERN = /^(?:重置|重设|重設|Reset)$/i
 const CONFIRM_PATTERN = /^(?:确认|確認|確定|保存|儲存|Confirm|Apply|Save|OK)$/i
 const NAME_LABEL_PATTERN = /^\s*(?:姓名|Name)\s*$/i
+const LEGACY_FEEDBACK_STATUS_SELECTOR = '.reply-submitted-at .comp-status'
+const UNREAD_ROW_CLASS = /(?:^|\s)reply-unread-row(?:\s|$)/
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -842,12 +844,46 @@ async function persistFieldSettings(page, state, mutationState) {
 }
 
 async function textWithoutButtons(locator) {
-  return normalizeWhitespace(await locator.evaluate((element) => {
+  return normalizeWhitespace(await locator.evaluate((element, timeSelector) => {
+    const time = element.querySelector(timeSelector)
+    if (time) return time.textContent ?? ''
     const clone = element.cloneNode(true)
     // The add-remark action is a link in the current UI; retain other links' business text.
     clone.querySelectorAll('button, svg, img, .submission-remark-add').forEach((node) => node.remove())
     return clone.textContent ?? ''
-  }))
+  }, SUBMISSION_TIME_VALUE_SELECTOR))
+}
+
+async function assertFeedbackRowState(row, { isRead, legacyStatus }) {
+  if (legacyStatus) {
+    const expectedStatus = isRead ? '.disabled' : '.reply-unread-tag'
+    await recordAndRequireVisible(row.locator(`${LEGACY_FEEDBACK_STATUS_SELECTOR}${expectedStatus}`),
+      '反馈行应显示与接口一致的已读或未读标签')
+    return
+  }
+
+  const dot = row.locator('.reply-submitted-at .reply-unread-dot')
+  const cells = row.locator(':scope > td')
+  if (isRead) {
+    await recordAndRequireCount(dot, 0, '已读反馈应移除未读红点')
+    await expect(row, '已读反馈应移除未读行样式').not.toHaveClass(UNREAD_ROW_CLASS)
+  } else {
+    await recordAndRequireVisible(dot, '未读反馈应显示红点')
+    await expect(row, '未读反馈应有整行加粗样式').toHaveClass(UNREAD_ROW_CLASS)
+    const redBackground = await dot.evaluate(element => {
+      const [red, green, blue, alpha] = getComputedStyle(element).backgroundColor.match(/[\d.]+/g)?.map(Number) ?? []
+      return red > green && red > blue && (alpha ?? 1) > 0
+    })
+    expect(redBackground, '未读红点应使用红色背景').toBe(true)
+  }
+  const weightMatches = await cells.evaluateAll((elements, read) => elements.length > 0
+    && elements.every(element => {
+      const weight = Number(getComputedStyle(element).fontWeight)
+      return read ? weight < 700 : weight === 700
+    }), isRead)
+  const message = isRead ? '已读反馈的所有单元格应恢复常规字重' : '未读反馈的所有单元格应加粗'
+  expect(weightMatches, message).toBe(true)
+  flowExpect(weightMatches, message).toBe(true)
 }
 
 function labelKey(value) {
@@ -1651,9 +1687,16 @@ async function checkSubmissionList({
 
     networkObserver.setPhase('目标提报详情验证')
     const feedbackReadSupported = Number.isInteger(initialInspection.body?.data?.unread_count)
+    let legacyFeedbackStatus
     if (feedbackReadSupported) {
-      flowExpect(typeof initialInspection.targetRecord?.is_read, '支持反馈已读的列表必须返回布尔值 is_read')
-        .toBe('boolean')
+      const { is_read: isRead, created_at: createdAt } = initialInspection.targetRecord
+      flowExpect(typeof isRead, '支持反馈已读的列表必须返回布尔值 is_read').toBe('boolean')
+      const submissionTime = initialTargetRow.locator(SUBMISSION_TIME_VALUE_SELECTOR)
+      if (await submissionTime.count()) {
+        await expect(submissionTime, '反馈行应独立显示接口返回的提交时间').toHaveText(createdAt ?? '-')
+        legacyFeedbackStatus = await initialTargetRow.locator(LEGACY_FEEDBACK_STATUS_SELECTOR).count() > 0
+        await assertFeedbackRowState(initialTargetRow, { isRead, legacyStatus: legacyFeedbackStatus })
+      }
     }
     mutationState.feedbackReadWindowOpen = feedbackReadSupported
     let detail
@@ -1729,8 +1772,11 @@ async function checkSubmissionList({
     const targetRowAfterSettings = await targetRowFromIndex(page, returnedInspection.targetIndex)
     await recordAndRequireVisible(targetRowAfterSettings, '保存字段设置后目标提报行应仍然可见')
     if (feedbackReadSupported) {
-      await flowExpect(targetRowAfterSettings.locator('.reply-submitted-at .comp-status.disabled'),
-        '查阅后目标反馈应显示已读状态').toBeVisible()
+      await flowExpect(targetRowAfterSettings.locator(SUBMISSION_TIME_VALUE_SELECTOR),
+        '保存字段设置后应显示目标反馈的提交时间').toHaveText(returnedInspection.targetRecord.created_at ?? '-')
+      const legacyStatus = legacyFeedbackStatus
+        ?? await targetRowAfterSettings.locator(LEGACY_FEEDBACK_STATUS_SELECTOR).count() > 0
+      await assertFeedbackRowState(targetRowAfterSettings, { isRead: true, legacyStatus })
     }
     const rowValues = await rowValuesByHeader(page, targetRowAfterSettings)
     if (assertions.attachmentFilename) {
