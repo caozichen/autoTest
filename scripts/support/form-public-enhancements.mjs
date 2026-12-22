@@ -73,7 +73,7 @@ export async function readPublicStock(page, formId) {
 // verify their effects; no request is replayed or rewritten to simulate UI work.
 export async function inspectPublicEnhancements({ page, browser, formId, submissionId,
   submissionBody, resultResponse, enhancements, data, supplements, artifactWriter,
-  networkObserver, signal, logger, ignoreHTTPSErrors }) {
+  networkObserver, signal, logger, ignoreHTTPSErrors, activityStats }) {
   if (!enhancements) return
   const origin = new URL(page.url()).origin
   const result = JSON.parse(await readResponseText(resultResponse)).data
@@ -87,6 +87,30 @@ export async function inspectPublicEnhancements({ page, browser, formId, submiss
     for (const choice of enhancements.choices) {
       const question = questions.find(q => q.item_key === choice.itemKey)
       requireExpect(question, '每个启用的公开选择题都应参与即时统计').toBeTruthy()
+      if (activityStats) {
+        const baseline = activityStats.before?.questions.find(q => q.item_key === choice.itemKey)
+        const increment = activityStats.pendingPayment ? 0 : 1
+        const answered = activityStats.completed
+        expect(question.answered_count, '活动按成功答卷统计，待付款暂不计票').toBe(answered)
+        const selected = activityStats.answers[choice.itemKey].value
+        if (baseline) {
+          expect(question.options.map(option => option.value), '提交前后统计选项应一致')
+            .toEqual(baseline.options.map(option => option.value))
+        }
+        for (const option of question.options) {
+          const delta = selected.includes(option.value) ? increment : 0
+          const previous = baseline?.options.find(item => item.value === option.value)
+          if (previous && baseline.answered_count + increment === answered) {
+            expect(option.count, `${choice.type}/${option.value} 选择人数`).toBe(previous.count + delta)
+          } else {
+            expect(option.count, `${choice.type}/${option.value} 计票应包含本次选择`).toBeGreaterThanOrEqual(delta)
+            expect(option.count, `${choice.type}/${option.value} 计票上限`).toBeLessThanOrEqual(answered)
+          }
+          expect(option.percentage, `${choice.type}/${option.value} 按答卷数计算占比`)
+            .toBeCloseTo(answered ? option.count * 100 / answered : 0, 1)
+        }
+        continue
+      }
       expect(question.answered_count, '后台代填与公开答卷均参与计票').toBe(2)
       if (choice.type === 'checkbox') {
         expect(question.options.reduce((sum, option) => sum + Number(option.percentage), 0),
@@ -98,10 +122,18 @@ export async function inspectPublicEnhancements({ page, browser, formId, submiss
   if (Number(enhancements.viewQrcode?.enabled) === 1) {
     const issued = submissionBody.data
     expect(issued.view_qrcode?.expires_at, '二维码和结果凭证到期时间应一致').toBe(issued.result_token_expires_at)
-    expect((Date.parse(issued.result_token_expires_at) - Date.parse(result.submission.created_at)) / 86400000,
-      '二维码有效期应按 UI 保存天数计算').toBe(enhancements.viewQrcode.validity_days)
+    const lifetime = Date.parse(issued.result_token_expires_at) - Date.parse(result.submission.created_at)
+    expect(Math.abs(lifetime - enhancements.viewQrcode.validity_days * 86400000),
+      '二维码有效期应按 UI 保存天数计算，允许写入答卷和签发凭证的时间差').toBeLessThanOrEqual(5000)
+    expect(issued.view_qrcode?.body, '查看二维码说明应与设置一致').toBe(enhancements.viewQrcode.body)
     const card = page.locator('[data-submission-view-card]')
     await expect(card, '结果页显示查看二维码卡片').toBeVisible()
+    if (activityStats) {
+      const title = enhancements.viewQrcode.title.replace('{{form_title}}', activityStats.title)
+      expect(issued.view_qrcode?.title, '提交记录二维码标题应使用本次活动名称').toBe(title)
+      await expect(card.locator('h3'), '提交记录二维码标题').toHaveText(title)
+      await expect(card.locator('h3 + p'), '提交记录二维码说明').toHaveText(enhancements.viewQrcode.body)
+    }
     const pixels = await card.locator('img').evaluate(async img => {
       await img.decode()
       const canvas = document.createElement('canvas')

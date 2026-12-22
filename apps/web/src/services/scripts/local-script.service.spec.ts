@@ -633,6 +633,7 @@ describe('LocalScriptService', () => {
   })
 
   it('bounds POST recovery when the Runner never registers the run', async () => {
+    const onStarted = vi.fn()
     const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith('/runs') && init?.method === 'POST') {
         return Promise.reject(new TypeError('Runner unavailable'))
@@ -655,8 +656,9 @@ describe('LocalScriptService', () => {
       variables: {},
       authorizationOrigin: 'https://lx.admin.lingxi.tech',
       extraHTTPHeaders: {},
-    }))
+    }, undefined, onStarted))
 
+    expect(onStarted).not.toHaveBeenCalled()
     expect(completed[0]).toMatchObject({
       status: 'failed',
       lastRunResult: { error: expect.stringContaining('无法连接本地 Playwright Runner') },
@@ -694,6 +696,7 @@ describe('LocalScriptService', () => {
   })
 
   it('throttles repeated running snapshots while always reporting the terminal state', async () => {
+    const onStarted = vi.fn()
     const postResponse = deferred<Response>()
     const fivePollsObserved = deferred<void>()
     let pollCount = 0
@@ -724,9 +727,10 @@ describe('LocalScriptService', () => {
       extraHTTPHeaders: {},
     }, (script) => {
       progressStatuses.push(script.status)
-    })
+    }, onStarted)
 
     await settleWithin(fivePollsObserved.promise)
+    expect(onStarted).toHaveBeenCalledTimes(1)
     postResponse.resolve(new Response(JSON.stringify({
       ok: true,
       durationMs: 600,

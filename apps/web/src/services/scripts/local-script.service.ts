@@ -629,6 +629,7 @@ export class LocalScriptService implements ScriptService {
     ids: string[],
     context: ScriptRunContext,
     onProgress?: ScriptRunProgressHandler,
+    onStarted?: () => void,
   ): Promise<AutomationScript[]> {
     if (!context.environmentId) throw new Error('运行脚本前必须选择环境')
     const activeIds = ids.filter((id) => this.activeExecutions.has(id))
@@ -641,6 +642,7 @@ export class LocalScriptService implements ScriptService {
     })
     if (runnable.length === 0) throw new Error('请选择可运行的脚本')
     const runVariables = { ...context.variables }
+    let batchStarted = false
 
     const executions = runnable.map((storedScript): ActiveExecution => {
       const script = structuredClone(storedScript)
@@ -702,6 +704,11 @@ export class LocalScriptService implements ScriptService {
           const liveResult = normalizeRunnerResponse(live)
           if (isTerminalRunnerStatus(live.status)) return liveResult
           if (execution.cancelRequested) return null
+          // The initial local 'running' state only reserves the scripts. Wait for the Runner.
+          if (!batchStarted && liveResult.status === 'running') {
+            batchStarted = true
+            onStarted?.()
+          }
           script.lastRunResult = liveResult
           script.lastDuration = formatDuration(live.durationMs)
           this.syncExecution(execution)

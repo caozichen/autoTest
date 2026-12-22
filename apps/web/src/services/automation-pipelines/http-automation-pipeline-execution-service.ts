@@ -39,18 +39,23 @@ export class HttpAutomationPipelineExecutionService implements AutomationPipelin
     const payload = await this.request<{ executions: PipelineExecutionSnapshot[] }>('/pipeline-executions')
     this.active = new Map(payload.executions.map(execution => [execution.id, execution]))
   }
-  run(pipeline: AutomationPipeline, environmentId?: string): Promise<RunRecord> {
+  run(pipeline: AutomationPipeline, environmentId?: string, onStarted?: () => void): Promise<RunRecord> {
     const targetEnvironmentId = environmentId ?? pipeline.environmentId
     if (this.isRunning(pipeline.id, targetEnvironmentId)) throw new Error(`自动化配置“${pipeline.name}”在当前环境正在运行`)
     const executionId = this.idFactory()
     this.submitting.set(executionId, { id: executionId, pipelineId: pipeline.id, pipelineName: pipeline.name,
       environment: { id: targetEnvironmentId ?? '', name: '', code: '', apiBaseUrl: '' },
       phase: 'submitting', scriptIds: pipeline.steps.map(step => step.scriptId) })
-    return this.submit(pipeline, targetEnvironmentId, executionId).finally(() => {
+    return this.submit(pipeline, targetEnvironmentId, executionId, onStarted).finally(() => {
       this.submitting.delete(executionId)
     })
   }
-  private async submit(pipeline: AutomationPipeline, environmentId: string | undefined, executionId: string): Promise<RunRecord> {
+  private async submit(
+    pipeline: AutomationPipeline,
+    environmentId: string | undefined,
+    executionId: string,
+    onStarted?: () => void,
+  ): Promise<RunRecord> {
     const environment = (await this.dependencies.environments.list()).find(item => item.id === environmentId)
     if (!environment || !environment.enabled) throw new Error('请选择可用的运行环境')
     const session = environment.auth.strategy === 'reuse-session' ? await this.dependencies.environmentSessions?.get(environment) : undefined
@@ -79,6 +84,7 @@ export class HttpAutomationPipelineExecutionService implements AutomationPipelin
     this.submitting.delete(executionId)
     if (record.status !== 'running') return record
     this.active.set(record.id, { ...execution, id: record.id, phase: 'running' })
+    onStarted?.()
     let failures = 0
     while (record.status === 'running') {
       await new Promise(resolve => setTimeout(resolve, this.pollInterval))

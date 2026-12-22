@@ -138,6 +138,10 @@ const pagedScripts = computed(() => {
   return filteredScripts.value.slice(start, start + pageSize.value)
 })
 
+function scriptSequenceNumber(index: number): number {
+  return filteredScripts.value.length - ((currentPage.value - 1) * pageSize.value + index)
+}
+
 const summary = computed(() => ({
   total: scripts.value.length,
   enabled: scripts.value.filter((script) => script.status !== 'disabled').length,
@@ -360,6 +364,8 @@ async function runScripts(targets: AutomationScript[]): Promise<void> {
     return
   }
 
+  const batchName = runnable.length === 1 ? runnable[0]!.name : `${runnable.length} 个脚本`
+  const executionLabel = `${batchName} · ${environment.name}`
   localBatchCount += 1
   const lockedIds = runnable.map((script) => script.id)
   runningScriptIds.value = new Set([...runningScriptIds.value, ...lockedIds])
@@ -392,9 +398,6 @@ async function runScripts(targets: AutomationScript[]): Promise<void> {
       })),
     })
 
-    ElMessage.info(environment.auth.strategy === 'reuse-session'
-      ? `正在测试${environment.name}的已有登录态`
-      : `正在登录${environment.name}并刷新 Token`)
     const runtimeToken = await authenticateEnvironment(environment, services)
     if (!runtimeToken) throw new Error('认证已取消')
     runSecretValues = [
@@ -421,6 +424,7 @@ async function runScripts(targets: AutomationScript[]): Promise<void> {
         const progress = createRunScriptProgressDraft(script, runSecretValues)
         if (progress) await services.runRecords.updateScriptProgress(recordId, progress)
       },
+      () => ElMessage.success(`“${executionLabel}”已开始运行`),
     )
     scripts.value = await services.scripts.list()
     startLiveRefresh()
@@ -683,6 +687,9 @@ onBeforeUnmount(() => {
         @selection-change="handleSelectionChange"
       >
         <el-table-column type="selection" width="56" />
+        <el-table-column type="index" label="序号" width="72" align="center" header-align="center" :index="scriptSequenceNumber">
+          <template #header>序号</template>
+        </el-table-column>
         <el-table-column label="脚本信息" min-width="350">
           <template #default="scope">
             <div class="script-info">

@@ -70,7 +70,11 @@ describe('Runner owned pipeline client', () => {
   })
   it('submits one complete pipeline with same-environment variables; browser does no login or step execution', async () => {
     const f = fixture()
-    expect((await f.service.run(pipeline)).status).toBe('passed')
+    const onStarted = vi.fn()
+    const task = f.service.run(pipeline, 'env-1', onStarted)
+    expect(onStarted).not.toHaveBeenCalled()
+    expect((await task).status).toBe('passed')
+    expect(onStarted).toHaveBeenCalledTimes(1)
     expect(f.fetcher).toHaveBeenCalledTimes(1)
     const body = JSON.parse(String(f.fetcher.mock.calls[0]![1]!.body))
     expect(body.executionId).toBe('execution-1'); expect(body.pipeline.steps).toEqual(pipeline.steps)
@@ -150,7 +154,9 @@ describe('Runner owned pipeline client', () => {
   it('reports rejected admission and clears only the submitting state', async () => {
     const f = fixture(); f.runRecords.get.mockResolvedValue(null)
     f.fetcher.mockResolvedValue(response({ error: '该脚本已有未结束批次' }, 409))
-    await expect(f.service.run(pipeline)).rejects.toThrow('未结束批次')
+    const onStarted = vi.fn()
+    await expect(f.service.run(pipeline, 'env-1', onStarted)).rejects.toThrow('未结束批次')
+    expect(onStarted).not.toHaveBeenCalled()
     expect(f.service.isRunning(pipeline.id)).toBe(false)
   })
 })

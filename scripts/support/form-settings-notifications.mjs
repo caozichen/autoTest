@@ -7,6 +7,7 @@ const ACTION_TIMEOUT_MS = 30_000
 const EMAIL_LABEL = { 'zh-CN': '邮件', 'zh-HK': '電郵', 'en-US': 'Email' }
 const SCENARIO_LABEL = /^(触发条件|觸發條件|Trigger condition)\s*\*?$/i
 const TYPE_LABEL = /^(通知类型|通知類型|通知方式|Notify type|Notification type)\s*\*?$/i
+const SUBMITTED_SUCCESS_LABEL = /^(提交成功|Submitted Success|Submitted successfully|Submission successful)$/i
 const CONFIRM_LABEL = /^(确认|確認|Confirm)$/i
 const EDIT_LABEL = /^(编辑|編輯|Edit)$/i
 // MessageAutomationNoticeSection only imports templates in the form scope;
@@ -116,9 +117,11 @@ function notificationFromPayload(payload, key) {
 
 async function readNotificationApi(page, path, label) {
   const outcome = await page.evaluate(async (pathname) => {
-    const response = await fetch(new URL(`/api/${pathname}`, location.origin), {
-      headers: { Authorization: localStorage.getItem('token') ?? '' },
-    })
+    // 与后台请求拦截器一致，字典接口按 en_US 等语言代码返回枚举文案。
+    const headers = { Authorization: localStorage.getItem('token') ?? '' }
+    const locale = localStorage.getItem('arco-locale')
+    if (locale) headers.language = locale.replace('-', '_')
+    const response = await fetch(new URL(`/api/${pathname}`, location.origin), { headers })
     return { ok: response.ok, status: response.status, body: await response.json() }
   }, path)
   expect(outcome.ok, `${label} HTTP 应成功`).toBe(true)
@@ -176,7 +179,9 @@ function resolveNotificationDefaults({ config, template, dictionary, display, va
   if (rules.length === 0) {
     const scenarios = dictionary?.form_action_behavior?.children ?? []
     const matched = scenarios.filter((entry) => String(entry?.enum_name ?? entry?.enum_key ?? entry?.enum_value ?? '').trim() === display.triggerCondition)
-    flowExpect(matched, '通知界面默认触发条件必须唯一对应后端字典枚举').toHaveLength(1)
+    const label = '通知界面默认触发条件必须唯一对应后端字典枚举'
+    expect(matched, label).toHaveLength(1)
+    flowExpect(matched, label).toHaveLength(1)
     const scenario = String(matched[0].enum_value ?? matched[0].enum_key ?? matched[0].value ?? '').replace(/^form\./, '')
     const original = template?.original?.[audience]
     const rule = original?.[scenario]?.email ?? original?.[`form.${scenario}`]?.email
@@ -281,8 +286,8 @@ async function configureNotification({ page, formId, content, readForm, logger =
   }
   await warnFixedCopy(page, logger, `${label}的邮件渠道文案`, defaults.notificationType, EMAIL_LABEL)
   if (variant === 'automation') {
-    expect(defaults.triggerCondition, '自动化通知界面默认应为提交成功').toMatch(/^(提交成功|Submitted successfully|Submission successful)$/i)
-    flowExpect(defaults.triggerCondition, '自动化通知界面必须保持提交成功').toMatch(/^(提交成功|Submitted successfully|Submission successful)$/i)
+    expect(defaults.triggerCondition, '自动化通知界面默认应为提交成功').toMatch(SUBMITTED_SUCCESS_LABEL)
+    flowExpect(defaults.triggerCondition, '自动化通知界面必须保持提交成功').toMatch(SUBMITTED_SUCCESS_LABEL)
   }
   const subject = article.locator('.notification-email-template-subject')
   // Empty titles restore the default variable template. Replace the selection

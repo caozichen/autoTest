@@ -29,7 +29,7 @@ const FIELD_TYPE_CODES = Object.freeze({
 })
 
 const PAGE_FIELD_NAMES = Object.freeze([
-  ['username', 'mobile', 'email', 'idCard', 'landlinePhone', 'address', 'birthday'],
+  ['username', 'mobile', 'email', 'idCard', 'landlinePhone', 'address', 'birthday', 'gender'],
   ['input', 'textarea', 'radio', 'checkbox', 'select', 'number', 'date', 'time', 'imageUpload', 'fileUpload'],
   ['cascader', 'signature', 'fieldGroup', 'description', 'divider', 'matrix', 'matrixChoice', 'ranking', 'rating', 'nps'],
 ])
@@ -75,10 +75,14 @@ export function resolveFormFieldKeys(items, fallback = {}) {
     fieldKeys[name] = itemKey(rootItem(sourceItems, typeCode)) || fallback[name] || ''
   }
 
+  const gender = rootItem(sourceItems, 'gender')
+  if (gender) fieldKeys.gender = itemKey(gender)
   const groupKey = fieldKeys.fieldGroup
   const groupItems = groupKey
     ? sourceItems.filter((item) => item?.group_code === groupKey)
     : []
+  const groupInput = groupItems.find(item => item.type_code === 'input')
+  if (groupInput) fieldKeys.groupInput = itemKey(groupInput)
   for (const [name, typeCode] of [
     ['groupUsername', 'username'],
     ['groupMobile', 'mobile'],

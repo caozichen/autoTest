@@ -199,6 +199,8 @@ async function runManualSubmissionFixture(t, environmentCode) {
   const submissionId = 'manual-submission-001'
   const token = 'Bearer manual-create-sensitive-token'
   const { fixture, contract } = fixtureContract(formId, environmentCode)
+  const feedbackApprovalEnabled = environmentCode === 'CN_PROD'
+  fixture.data.form.abilities = [{ code: 'audit', enabled: feedbackApprovalEnabled ? 1 : 2 }]
   const artifactRoot = await mkdtemp(join(tmpdir(), 'autotest-manual-create-full-run-'))
   const observedRequests = []
   const createRequests = []
@@ -223,6 +225,7 @@ async function runManualSubmissionFixture(t, environmentCode) {
           formId,
           title: fixture.data.form.title,
           fieldKeys: contract.fieldKeys,
+          feedbackApprovalEnabled,
           simulateRapidSecondSubmit: true,
         }))
         return
@@ -483,7 +486,7 @@ test('keeps creating once after a side-panel assertion drifts and reports a part
           formId,
           title: fixture.data.form.title,
           fieldKeys: contract.fieldKeys,
-          omitSidePanelText: '特殊编号',
+          omitSidePanelText: '自动编号',
         }))
         return
       }
@@ -550,9 +553,9 @@ test('keeps creating once after a side-panel assertion drifts and reports a part
   assert.equal(createRequestCount, 1)
   const uiFailure = result.assertions.find((assertion) => (
     assertion.status === 'failed'
-    && assertion.name.includes('右侧信息区应显示“特殊编号”')
+    && assertion.name.includes('创建态右侧应隐藏“自动编号”')
   ))
-  assert.ok(uiFailure, '右侧信息区遗漏应被记录为界面结构断言失败')
+  assert.ok(uiFailure, '创建态错误显示自动编号应记为界面结构断言失败')
   assert.ok(
     result.assertions.some((assertion) => (
       assertion.sequence > uiFailure.sequence

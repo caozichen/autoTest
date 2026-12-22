@@ -3,7 +3,7 @@ const escapeHtml = value => String(value).replace(/[&<>"']/g, character => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 })[character])
 
-export function createFormSettingsContent({ title, formId, siteBaseUrl }) {
+export function createFormSettingsContent({ title, formId, siteBaseUrl, activity }) {
   const environment = new URL(siteBaseUrl).hostname
   const environmentLabel = environment.endsWith('lingxi360.com') ? '内地环境'
     : environment.endsWith('lxi.hk') ? '香港环境' : '测试环境'
@@ -17,7 +17,8 @@ export function createFormSettingsContent({ title, formId, siteBaseUrl }) {
   return {
     runMarker,
     environment,
-    submissionQuota: {
+    // 活动名额由排期设置同步，不能用普通表单的两人上限覆盖。
+    submissionQuota: activity ? undefined : {
       enabled: true,
       quota: 2,
       message: '本表单填报名额已满（上限2人），暂不接受新的填报。',
@@ -27,7 +28,7 @@ export function createFormSettingsContent({ title, formId, siteBaseUrl }) {
       body: `<h2>自动化测试用户协议</h2><p>${escapedContext}</p><p>本协议用于验证表单用户协议的创建、保存和展示功能。请仅使用自动化测试数据填写本表单。</p><ol><li>测试范围包括采集项、分类标签、通知和提交反馈。</li><li>本次填写内容仅用于测试结果核对与问题定位。</li><li>填写前请确认数据属于本次测试，不包含真实敏感信息。</li></ol><p>阅读后可继续填写；本次配置不强制在填写前打开协议。</p>`,
     },
     managerNotification: mail('管理者通知', '管理者收到提交成功通知'),
-    automationNotification: mail('用户通知', '用户收到提交成功反馈'),
+    automationNotification: activity?.notification ?? mail('用户通知', '用户收到提交成功反馈'),
     feedback: {
       body: [
         '<h2 style="text-align: center;">自动化测试提交成功</h2>',
@@ -41,6 +42,6 @@ export function createFormSettingsContent({ title, formId, siteBaseUrl }) {
       ].join(''),
     },
     promotion: { buttonText: '自动化测试·访问百度', type: 'href', link: 'https://www.baidu.com/' },
-    channelName: `自动化测试-${runMarker}`,
+    channelName: activity?.channelName ?? `自动化测试-${runMarker}`,
   }
 }

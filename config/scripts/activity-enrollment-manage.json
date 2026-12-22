@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "id": "activity-enrollment-manage",
+  "name": "活动报名记录与业务管理",
+  "description": "香港版 TEST 或 HK_PROD。核对活动答卷、渠道、反馈核准页签、总分和自动编号的显示规则，以及报名者、联系人和场次。免费多人活动验证代填，免费活动验证取消、库存及重报，现场付款活动确认现金收款并校验订单。首次报名整份被名额限制拦截时跳过管理操作，输出空报名 ID 列表。",
+  "directory": "scripts",
+  "entryFile": "activity-enrollment-manage.ui.spec.mjs",
+  "timeoutMs": 900000,
+  "enabled": true,
+  "inputParameters": [],
+  "responseVariableBindings": [
+    {
+      "id": "activity-managed-form",
+      "variableName": "FORM_ID",
+      "responsePath": "formId",
+      "secret": false
+    },
+    {
+      "id": "activity-managed-id",
+      "variableName": "ACTIVITY_ID",
+      "responsePath": "activityId",
+      "secret": false
+    },
+    {
+      "id": "activity-managed-enrollments",
+      "variableName": "ACTIVITY_ENROLLMENT_IDS",
+      "responsePath": "enrollmentIds",
+      "secret": false
+    },
+    {
+      "id": "activity-managed-result",
+      "variableName": "ACTIVITY_MANAGEMENT_CONTRACT",
+      "responsePath": "managementContract",
+      "secret": false
+    }
+  ],
+  "tags": [
+    "Playwright",
+    "UI",
+    "Headless Chrome",
+    "表单活动",
+    "活动报名管理",
+    "P0"
+  ],
+  "createdAt": "2026-12-16T00:00:00.000Z",
+  "updatedAt": "2026-12-22T07:14:34.617Z"
+}

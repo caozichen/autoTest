@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "id": "activity-recurring-publish",
+  "name": "周期活动创建与发布",
+  "description": "香港版 TEST 或 HK_PROD。创建免费周期活动，验证日历、按周、按月、排除日期和多地点，逐场核对发布结果。配置报名起止时间、参与时长及签名，设计三页全题型报名表，检查主题、收录、通知、分享、发布审批和反馈核准文案、草稿隔离及公开报名页。",
+  "directory": "scripts",
+  "entryFile": "activity-single-publish.ui.spec.mjs",
+  "timeoutMs": 600000,
+  "enabled": true,
+  "inputParameters": [
+    {
+      "id": "activity-recurring-admin-locale",
+      "key": "ADMIN_LOCALE",
+      "value": "zh-HK",
+      "description": "每次运行选择一种香港版后台语言，支持 zh-HK 香港繁体（默认）、zh-CN 简体中文、en-US 英文。"
+    },
+    {
+      "id": "activity-recurring-quota",
+      "key": "ACTIVITY_QUOTA",
+      "value": "10",
+      "description": "活动报名名额，填写正整数，默认 10 人。"
+    },
+    {
+      "id": "activity-recurring-enrollment-type",
+      "key": "ACTIVITY_ENROLLMENT_TYPE",
+      "value": "multiple",
+      "description": "报名方式。multiple 为本人和题组联系人两人报名，self 为仅本人报名。名额 1 可验证单人满额或多人整份拦截。"
+    },
+    {
+      "id": "activity-recurring-activity-scenario",
+      "key": "ACTIVITY_SCENARIO",
+      "value": "recurring_free",
+      "description": "创建场景，可选 single_free、recurring_free、single_onsite。"
+    },
+    {
+      "id": "activity-recurring-activity-duration-mode",
+      "key": "ACTIVITY_DURATION_MODE",
+      "value": "fixed",
+      "description": "参与时长，可选 fixed（固定两小时）、none（不统计）、checkinout（签到签退）。"
+    },
+    {
+      "id": "activity-recurring-activity-require-signature",
+      "key": "ACTIVITY_REQUIRE_SIGNATURE",
+      "value": "true",
+      "description": "签到是否要求手写签名，true 或 false。"
+    },
+    {
+      "id": "activity-recurring-collect-gender",
+      "key": "ACTIVITY_COLLECT_GENDER",
+      "value": "false",
+      "description": "性别题必填。默认仅保存到答卷，设为 true 可复测同步到联系人时的报名异常。"
+    }
+  ],
+  "responseVariableBindings": [
+    {
+      "id": "activity-recurring-form-id",
+      "variableName": "FORM_ID",
+      "responsePath": "formId",
+      "secret": false
+    },
+    {
+      "id": "activity-recurring-id",
+      "variableName": "ACTIVITY_ID",
+      "responsePath": "activityId",
+      "secret": false
+    },
+    {
+      "id": "activity-recurring-slot-id",
+      "variableName": "ACTIVITY_SLOT_ID",
+      "responsePath": "slotId",
+      "secret": false
+    },
+    {
+      "id": "activity-recurring-session-id",
+      "variableName": "ACTIVITY_SESSION_ID",
+      "responsePath": "sessionId",
+      "secret": false
+    },
+    {
+      "id": "activity-recurring-form-contract",
+      "variableName": "FORM_CONTRACT",
+      "responsePath": "formContract",
+      "secret": false
+    },
+    {
+      "id": "activity-recurring-contract",
+      "variableName": "ACTIVITY_CONTRACT",
+      "responsePath": "activityContract",
+      "secret": false
+    }
+  ],
+  "tags": [
+    "Playwright",
+    "UI",
+    "Headless Chrome",
+    "表单活动",
+    "周期活动",
+    "P0"
+  ],
+  "createdAt": "2026-12-14T00:00:00.000Z",
+  "updatedAt": "2026-12-22T07:14:34.617Z"
+}

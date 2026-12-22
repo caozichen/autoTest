@@ -186,14 +186,15 @@ function runPipeline(pipeline: AutomationPipeline): void {
   const executionLabel = `${pipeline.name} · ${selectedEnvironment.value.name}`
   let task: ReturnType<typeof services.automationPipelineExecution.run>
   try {
-    task = services.automationPipelineExecution.run(pipeline, selectedEnvironment.value.id)
+    task = services.automationPipelineExecution.run(pipeline, selectedEnvironment.value.id, () => {
+      ElMessage.success(`“${executionLabel}”已开始运行`)
+    })
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '自动化配置运行失败')
     return
   }
 
   syncExecutions()
-  ElMessage.success(`“${executionLabel}”已开始运行`)
   void task
     .then(async (record) => {
       await loadData()

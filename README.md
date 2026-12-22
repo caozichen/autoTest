@@ -134,7 +134,7 @@ Token 保存在本机项目 `data/app-settings/settings.json` 中（未加密，
 
 ## 已注册脚本
 
-注册清单以 `config/scripts/*.json` 为准，当前共 14 个。每套表单冒烟包含 8 个步骤，创建表单入口随环境选择。历史反馈批量导入、邮件测试、表单复制、模板管理及搜索分类脚本均可独立运行。
+注册清单以 `config/scripts/*.json` 为准，当前共 19 个，其中表单脚本 14 个、活动脚本 5 个。每套表单冒烟包含 8 个步骤，创建表单入口随环境选择。历史反馈批量导入、邮件测试、表单复制、模板管理及搜索分类脚本均可独立运行。
 
 | 脚本 ID | 当前名称 | 入口（均位于 `scripts/`） | 行为与前置条件 |
 | --- | --- | --- | --- |
@@ -152,6 +152,25 @@ Token 保存在本机项目 `data/app-settings/settings.json` 中（未加密，
 | `form-submission-history-import` | 历史反馈批量导入 | `form-submission-history-import.ui.spec.mjs` | 在当前环境新建独立表单，验证 XLSX 模板、预检、错误明细、导入批次、反馈回读及历史编号判重，完成后归档专项表单。 |
 | `form-edit-concurrency` | 共享草稿编辑并发检查 | `form-edit-concurrency.ui.spec.mjs` | 两个独立 API 客户端检查旧令牌保存及发布冲突，回读核对草稿、发布态并恢复头图开关。 |
 | `form-multilingual-translation-publish` | 设置校验表单多语言翻译 | `form-multilingual-translation-publish.ui.spec.mjs` | 为简体中文原文启用繁体中文与 English，执行 AI 翻译、保存回读、完成发布、分享及公开页三语言校验；标准 AI 等待 10 分钟、总超时 15 分钟。 |
+
+### 活动自动化脚本
+
+活动脚本适用于香港版测试环境（`TEST`）和香港生产环境（`HK_PROD`）。后台默认使用香港繁体，可通过 `ADMIN_LOCALE` 切换简体中文或英文。
+
+| 脚本 ID | 入口（位于 `scripts/`） | 检查范围 |
+| --- | --- | --- |
+| `activity-single-publish` | `activity-single-publish.ui.spec.mjs` | 创建并发布免费单次活动，检查单日场次、报名时间、参与时长、签名和公开报名页。 |
+| `activity-recurring-publish` | 同上 | 创建并发布免费周期活动，检查按周、按月、排除日期、多地点和实际发布场次。 |
+| `activity-onsite-publish` | 同上 | 创建并发布现场付款活动，核对四档票价和库存。 |
+| `activity-public-enroll` | `activity-public-enroll.ui.spec.mjs` | 从分享链接报名，核对场次、渠道、答卷、手机号判重和名额拦截。现场付款场景另查订单和票档售罄。 |
+| `activity-enrollment-manage` | `activity-enrollment-manage.ui.spec.mjs` | 核对答卷、报名者、联系人和场次。按场景检查后台代填、取消后恢复名额并重新报名，或确认现金收款及订单。 |
+
+在“自动化配置”中新建活动流水线，按“活动发布 → 公开报名 → 后台报名管理”的顺序添加步骤。发布步骤任选一种活动类型，将输出 `activityContract` 和 `formContract` 分别映射为后续两步的 `ACTIVITY_CONTRACT` 和 `FORM_CONTRACT`。将公开报名输出 `enrollmentContract` 映射为后台报名管理的 `ACTIVITY_ENROLLMENT_CONTRACT`。脚本会在目标环境创建活动及报名数据。
+
+### 1222 功能适配
+
+- 表单设计、公开填写和提报检查适配发布审批、反馈核准、总分及自动编号。详情回读区分当前配置和历史发布版本，创建态「变更详情」兼容有无全角或半角计数。
+- 脚本管理列表增加序号。手动运行和自动化配置在 Runner 确认开始后提示运行环境与任务名称。
 
 ### 1120 功能适配
 

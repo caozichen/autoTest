@@ -18,6 +18,7 @@ import {
   resolveListContext,
   rowValuesByHeader,
 } from '../../scripts/form-submission-list-check.ui.spec.mjs'
+import { submissionSortFields } from '../../scripts/support/submission-management-enhancements.mjs'
 import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
 import { executeRegisteredScript } from './script-runner.mjs'
 import {
@@ -143,6 +144,10 @@ async function createFixtureRun(t, {
     fixture.record.is_read = false
     fixture.submissionResponse.data.unread_count = 1
   }
+  if (preparedSamples) {
+    fixture.detailResponse.data.channel = { code: 'runChannel4291', title: '测试渠道' }
+    fixture.detailResponse.data.items.push({ item_key: 'channel', item_label: '渠道', value: [{ answer: 'runChannel4291' }] })
+  }
   if (extendedFields) {
     fixture.additionalSearchFields = [
       { key: 'filter[channel]', basicKey: 'dyn_channel', itemKey: 'channel', label: 'channel', kind: 'text' },
@@ -223,6 +228,16 @@ async function createFixtureRun(t, {
         sendJson(response, fixture.tabCountsResponse)
         return
       }
+      if (request.method === 'GET' && url.pathname === `/api/be/form/${fixture.formId}/revisions`) {
+        sendJson(response, { code: 0, data: { current_revision_no: 1, revisions: [{ revision_no: 1 }] } })
+        return
+      }
+      if (request.method === 'GET' && url.pathname === `/api/be/form/${fixture.formId}/revisions/1`) {
+        sendJson(response, { code: 0, data: { revision_no: 1, snapshot: {
+          form_schema: { ext_config: { has_scoring: 2 }, submitted_config: {} },
+        } } })
+        return
+      }
       if (request.method === 'GET' && url.pathname === `/api/be/form/${fixture.formId}/submission`) {
         if (submissionFailureFilterKey && filterKeys(url).includes(submissionFailureFilterKey)) {
           failedSearchUrl ??= request.url
@@ -269,6 +284,8 @@ async function createFixtureRun(t, {
         if (detailPresentation === 'drawer') {
           detail.data = {
             submission: detail.data,
+            show_total_score: detail.data.show_total_score,
+            show_special_code: detail.data.show_special_code,
             requested_submission_id: fixture.submissionId,
             requested_form_id: fixture.formId,
           }
@@ -392,7 +409,7 @@ async function createFixtureRun(t, {
                 '姓名[2]': fixture.groupContactName,
               },
               fieldIdentities: {
-                '姓名[1]': { itemKey: 'username_fixture', groupCode: '', groupIndex: null },
+                '姓名[1]': { itemKey: 'cs_contact_name', groupCode: '', groupIndex: null },
                 '姓名[2]': { itemKey: 'group_username_fixture', groupCode: 'field_group_fixture', groupIndex: 1 },
               },
             }),
@@ -520,7 +537,7 @@ test('keeps checkbox selections and linked search fields while an unrelated navi
   const { result, observedRequests } = await createFixtureRun(t, { scenario: 'slow-checkbox-navigation' })
   assert.equal(result.status, 'passed', [result.error, JSON.stringify(failureAssertions(result))].filter(Boolean).join('\n'))
   assert.deepEqual(failureAssertions(result), [])
-  assert.equal(result.result.basicFieldCount, BASIC_SUBMISSION_FIELDS.length)
+  assert.equal(result.result.basicFieldCount, BASIC_SUBMISSION_FIELDS.length - 1)
   assert.equal(result.result.submissionSearchCount, SUBMISSION_SEARCH_FIELDS.length)
   assert.ok(result.assertions.some(entry => entry.name === '基础字段“地址”应保持勾选' && entry.status === 'passed'))
   assert.ok(result.assertions.some(entry => entry.name === '勾选基础字段“地址”后对应检索字段应自动勾选' && entry.status === 'passed'))
@@ -729,7 +746,7 @@ test('checks all submission/contact filters with contains probes, exact ids, Tok
   assert.equal(result.result.title, fixture.title)
   assert.equal(result.result.primaryContactName, fixture.primaryContactName)
   assert.equal(result.result.groupContactName, fixture.groupContactName)
-  assert.equal(result.result.basicFieldCount, BASIC_SUBMISSION_FIELDS.length)
+  assert.equal(result.result.basicFieldCount, BASIC_SUBMISSION_FIELDS.length - 1)
   assert.equal(result.result.searchFieldCount, SUBMISSION_SEARCH_FIELDS.length)
   assert.equal(result.result.submissionSearchCount, SUBMISSION_SEARCH_FIELDS.length)
   assert.equal(result.result.contactSearchCount, 3)
@@ -814,7 +831,7 @@ test('checks current feedback record tab with counts, all 24 basic and 20 search
     remarkAddControl: 'button', submissionTab: '反馈记录',
   })
   assert.equal(result.ok, true, JSON.stringify(failureAssertions(result)))
-  assert.equal(result.result.basicFieldCount, 24)
+  assert.equal(result.result.basicFieldCount, 23)
   assert.equal(result.result.searchFieldCount, 20)
   assert.equal(result.result.submissionSearchCount, 20)
   assert.equal(result.result.successfulSubmissionSearchCount, 20)
@@ -1097,4 +1114,36 @@ test('detects an unexpected same-origin PATCH instead of accepting a read-only p
   assert.ok(failureAssertions(result).some(({ name, error }) => (
     /只读|写请求|POST|PUT|PATCH|DELETE|mutation/i.test(`${name} ${error ?? ''}`)
   )))
+})
+
+test('提报排序按历史发布配置包含特殊编号和总分，不依赖当前答卷是否有得分', () => {
+  const base = ['created_at', 'updated_at', 'revision_no', 'source']
+  for (const showSpecialCode of [false, true]) {
+    for (const showTotalScore of [false, true]) {
+      const { data } = createSubmissionListFixture({ showSpecialCode, showTotalScore }).submissionResponse
+      const expected = [...base]
+      if (showSpecialCode) expected.push('special_code')
+      if (showTotalScore) expected.push('total_score')
+      assert.deepEqual(submissionSortFields(data).sort(), expected.sort())
+    }
+  }
+})
+
+test('提报排序区分未开通排序和接口字段异常', () => {
+  const disabled = createSubmissionListFixture({ sortingEnabled: false, showTotalScore: true })
+  assert.deepEqual(submissionSortFields(disabled.submissionResponse.data, true), [])
+  const { data } = createSubmissionListFixture().submissionResponse
+  assert.throws(() => submissionSortFields(data, true), /有计分预期/)
+  assert.throws(() => submissionSortFields({ ...data, show_special_code: true }), /special_code/)
+  assert.throws(() => submissionSortFields({ ...data, sort_fields: [...data.sort_fields, 'total_score'] }), /total_score/)
+  assert.throws(() => submissionSortFields({ ...data, sort_fields: undefined }), /排序字段数组/)
+  assert.throws(() => submissionSortFields({ ...data, sort_fields: ['created_at'] }), /updated_at/)
+})
+
+test('旧版提报接口保留原有排序检查并尊重已有排序权限', () => {
+  assert.deepEqual(submissionSortFields({}), ['created_at', 'updated_at', 'revision_no', 'special_code', 'source'])
+  assert.ok(submissionSortFields({}, true).includes('total_score'))
+  const legacy = { sort_fields: ['created_at', 'updated_at', 'revision_no', 'source', 'total_score'] }
+  assert.ok(!submissionSortFields(legacy).includes('total_score'))
+  assert.ok(submissionSortFields(legacy, true).includes('total_score'))
 })

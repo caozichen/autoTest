@@ -95,7 +95,7 @@ export function createPublishedFormFixture({ mainland = false } = {}) {
     max_file_quantity: 1,
     media_type: [{
       type: 'image',
-      extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp'],
+      extensions: ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'psd', 'tif', 'heic', 'heif'],
     }],
   }
   field(FIELD_KEYS.fileUpload).common_config = {

@@ -36,7 +36,7 @@ export interface PipelineExecutionSnapshot {
 }
 
 export interface AutomationPipelineExecutionService {
-  run(pipeline: AutomationPipeline, environmentId?: string): Promise<RunRecord>
+  run(pipeline: AutomationPipeline, environmentId?: string, onStarted?: () => void): Promise<RunRecord>
   stop(pipelineId: string, environmentId?: string): Promise<AutomationPipelineStopResult>
   stopByRecordId(recordId: string): Promise<AutomationPipelineStopResult>
   isRunning(pipelineId: string, environmentId?: string): boolean
@@ -190,7 +190,7 @@ export class LocalAutomationPipelineExecutionService implements AutomationPipeli
 
   constructor(private readonly dependencies: AutomationPipelineExecutionDependencies) {}
 
-  run(pipeline: AutomationPipeline, environmentId?: string): Promise<RunRecord> {
+  run(pipeline: AutomationPipeline, environmentId?: string, onStarted?: () => void): Promise<RunRecord> {
     if (this.activeExecutions.has(pipeline.id)) {
       throw new Error(`自动化配置“${pipeline.name}”正在运行，请先等待完成或强制停止`)
     }
@@ -205,7 +205,8 @@ export class LocalAutomationPipelineExecutionService implements AutomationPipeli
       interruptionPromise: null,
     }
     this.activeExecutions.set(pipeline.id, execution)
-    return this.execute({ ...pipeline, environmentId: environmentId ?? pipeline.environmentId }, execution).finally(() => {
+    const target = { ...pipeline, environmentId: environmentId ?? pipeline.environmentId }
+    return this.execute(target, execution, onStarted).finally(() => {
       if (this.activeExecutions.get(pipeline.id) === execution) {
         this.activeExecutions.delete(pipeline.id)
       }
@@ -302,6 +303,7 @@ export class LocalAutomationPipelineExecutionService implements AutomationPipeli
   private async execute(
     pipeline: AutomationPipeline,
     execution: ActivePipelineExecution,
+    onStarted?: () => void,
   ): Promise<RunRecord> {
     const environment = (await this.dependencies.environments.list())
       .find((item) => item.id === pipeline.environmentId)
@@ -338,6 +340,7 @@ export class LocalAutomationPipelineExecutionService implements AutomationPipeli
       })
 
       failureStage = 'runner'
+      if (!execution.cancelRequested) onStarted?.()
       const baseContext = {
         ...buildScriptRunContext(environment, this.dependencies.runtimeVariables, runtimeToken),
         executionId: record.id,

@@ -1,4 +1,11 @@
-import { assertDetailChoiceSupplements, detailFieldRows } from './support/submission-detail-fields.mjs'
+import {
+  assertDetailAutoNumber,
+  assertDetailChoiceSupplements,
+  detailFieldRows,
+  SUBMISSION_AUTO_NUMBER_LABEL,
+  SUBMISSION_CHANGE_DETAILS_TAB_LABEL,
+  SUBMISSION_REMARK_TAB_LABEL,
+} from './support/submission-detail-fields.mjs'
 import { assertSubmissionScore, expectedSubmissionScore } from './support/form-scoring.mjs'
 import { fillChoiceSupplements, assertSupplementPayload } from './support/form-public-enhancements.mjs'
 import { readPublicChoiceStock } from './support/submission-management-enhancements.mjs'
@@ -44,9 +51,9 @@ const ROOT_FIELD_CARD_COUNT = 25
 const ANSWER_FIELD_COUNT = 27
 const FIELD_HEADING_COUNT = 28
 const ADDRESS_OPTION_ALIASES = Object.freeze({
-  province: Object.freeze(['广东省', '廣東省']),
-  city: Object.freeze(['深圳市']),
-  district: Object.freeze(['南山区', '南山區']),
+  province: Object.freeze(['广东省', '廣東省', 'Guangdong', 'Guangdong Province']),
+  city: Object.freeze(['深圳市', 'Shenzhen', 'Shenzhen City']),
+  district: Object.freeze(['南山区', '南山區', 'Nanshan', 'Nanshan District']),
 })
 const ROOT_FIELD_NAMES = Object.freeze([
   'username', 'mobile', 'email', 'idCard', 'landlinePhone', 'address', 'birthday',
@@ -244,10 +251,23 @@ async function requiredField(page, key, label) {
   return card
 }
 
+function isFeedbackApprovalEnabled(form) {
+  const abilities = form?.abilities
+  return Array.isArray(abilities) && abilities.some(ability => {
+    if (!ability || typeof ability !== 'object' || Array.isArray(ability)
+      || String(ability.code ?? '').trim() !== 'audit') return false
+    const { enabled } = ability
+    return enabled === true || enabled === 1
+      || (typeof enabled === 'string' && /^(?:1|true|yes)$/i.test(enabled.trim()))
+  })
+}
+
 async function assertInitialCreateStructure(page, {
   createUrl,
   title,
   fieldKeys,
+  feedbackApprovalEnabled,
+  logger,
   submissionRequestCount,
 }) {
   await expect(page, '手动创建提报页应保持在精确创建地址').toHaveURL(createUrl)
@@ -324,15 +344,29 @@ async function assertInitialCreateStructure(page, {
   }
   await expect(page.getByRole('button', { name: /^(?:上一页|下一页|上一頁|下一頁)$/ }), '后台创建态不应显示公开端分页按钮')
     .toHaveCount(0)
-  for (const [label, pattern] of [
-    ['基本信息', /^(?:基本信息|基本資訊)$/],
-    ['变更详情', /^(?:变更详情|變更詳情)$/],
-    ['核准记录', /^(?:核准记录|核準記錄)$/],
-    ['备注', /^(?:备注|備註)$/],
-    ['特殊编号', /^(?:特殊编号|特殊編號)$/],
-  ]) {
-    await expect(page.getByText(pattern, { exact: true }).first(), `右侧信息区应显示“${label}”`).toBeVisible()
+  const sidebar = page.locator('.reply-detail-page__aside')
+  const tabs = sidebar.locator('.reply-detail-page__tabs')
+  const tabItems = tabs.locator('.arco-tabs-tab')
+  await expect(tabs.getByText(/^(?:基本信息|基本資訊|Basic Info)$/i), '创建态右侧应显示“基本信息”页签').toBeVisible()
+  await expect(tabItems.filter({ hasText: SUBMISSION_CHANGE_DETAILS_TAB_LABEL }),
+    '创建态右侧应显示“变更详情”页签').toBeVisible()
+  await expect(tabItems.filter({ hasText: SUBMISSION_REMARK_TAB_LABEL }),
+    '创建态右侧应显示“备注”页签').toBeVisible()
+  const approvalTab = tabs.getByText(/^(?:核准记录|核準記錄|Approval Records)$/i)
+  const systemLabels = sidebar.locator('.reply-kv__label')
+  const autoNumber = systemLabels.filter({ hasText: SUBMISSION_AUTO_NUMBER_LABEL })
+  const specialNumber = systemLabels.filter({ hasText: /^(?:特殊编号|特殊編號|Special code)$/i })
+  const legacySidebar = await specialNumber.count() === 1 && await autoNumber.count() === 0
+  if (legacySidebar) {
+    logger('info', '创建侧栏仍使用旧版“特殊编号”，按旧版检查核准记录')
+    await expect(specialNumber, '旧版创建侧栏应显示“特殊编号”').toBeVisible()
+    await expect(approvalTab, '旧版创建侧栏应显示“核准记录”').toBeVisible()
+  } else if (feedbackApprovalEnabled) {
+    await expect(approvalTab, '表单启用反馈核准时，创建态应显示“核准记录”页签').toBeVisible()
+  } else {
+    await expect(approvalTab, '表单未启用反馈核准时，创建态应隐藏“核准记录”页签').toHaveCount(0)
   }
+  if (!legacySidebar) await expect(autoNumber, '创建态右侧应隐藏“自动编号”').toHaveCount(0)
 
   await clickWhenReady(createButton)
   await expect(page.locator('.fb-runtime-field-error'), '空表创建应显示 26 个必填错误').toHaveCount(REQUIRED_ERROR_COUNT)
@@ -349,16 +383,25 @@ async function assertValidationMessage(card, message, label) {
   await expect(card.locator('.fb-runtime-field-error'), label).toContainText(message)
 }
 
-async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptionValues) {
+async function fillActivityMobilePrefix(card, data, group = false) {
+  const code = (await card.getByRole('combobox').innerText()).trim()
+  flowExpect(['+852', '+86'], '活动手机区号应与公开报名支持的区号一致').toContain(code)
+  const key = group ? 'groupMobile' : 'mobile'
+  data[group ? 'groupAreaCode' : 'areaCode'] = code
+  if (code === '+852') data[key] = `${group ? '6' : '9'}${data[key].slice(-7)}`
+}
+
+export async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptionValues, activityForm) {
   const username = await requiredField(page, fieldKeys.username, '姓名')
   await selectOption(page, username.locator('[role="combobox"]'), data.nameTitle, '姓名-称谓', logger)
   await fillAndAssert(username.locator('input').first(), data.username, '姓名')
 
   const mobile = await requiredField(page, fieldKeys.mobile, '手机号')
-  await expect(mobile.getByRole('combobox'), '手机号区号应为中国大陆 +86').toContainText('+86')
+  if (activityForm) await fillActivityMobilePrefix(mobile, data)
+  await expect(mobile.getByRole('combobox'), '手机号区号应与提交数据一致').toContainText(data.areaCode ?? '+86')
   await fillAndAssert(mobile.locator('input').first(), data.invalidMobile, '手机号非法边界值')
   await mobile.locator('input').first().press('Tab')
-  await assertValidationMessage(mobile, /正确.*手机|手机.*正确/, '手机号非法值应显示格式错误')
+  await assertValidationMessage(mobile, /正确.*手机|手机.*正确|正確.*手[機提]|手[機提].*正確|mobile|phone/i, '手机号非法值应显示格式错误')
   await replaceWithUserInputAndBlur(mobile.locator('input').first(), data.mobile, '手机号合法恢复值')
 
   const email = await requiredField(page, fieldKeys.email, '邮箱')
@@ -366,7 +409,7 @@ async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptio
   await assertEmailFormatBoundary(email.locator('input').first(), data.invalidEmail, data.email)
 
   const idCard = await requiredField(page, fieldKeys.idCard, '身份证件')
-  await expect(idCard.getByRole('combobox'), '证件类型应为身份证').toContainText(/身份证|身份證/)
+  await expect(idCard.getByRole('combobox'), '证件类型应为身份证').toContainText(/身份证|身份證|identity|ID Card/i)
   await fillAndAssert(idCard.locator('input').first(), data.idCard, '身份证件')
 
   const landline = await requiredField(page, fieldKeys.landlinePhone, '固定电话')
@@ -386,6 +429,13 @@ async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptio
   await selectOption(page, birthdaySelects.nth(0), data.birthday.year, '生日-年份', logger)
   await selectOption(page, birthdaySelects.nth(1), data.birthday.month, '生日-月份', logger)
   await selectOption(page, birthdaySelects.nth(2), data.birthday.day, '生日-日期', logger)
+
+  if (activityForm && fieldKeys.gender) {
+    const gender = await requiredField(page, fieldKeys.gender, '性别')
+    const item = activityForm.items.find(item => item.item_key === fieldKeys.gender)
+    const female = item.option.choices.find(choice => choice.value === 'female')
+    await selectOption(page, gender.locator('[role="combobox"]'), female.name, '性别', logger)
+  }
 
   const input = await requiredField(page, fieldKeys.input, '单行文本')
   const singleLineInput = input.locator('input').first()
@@ -482,7 +532,8 @@ async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptio
   const groupInputs = groupContent.locator('input')
   await expect(groupInputs, '题组实例应包含姓名、手机号、邮箱三个输入控件').toHaveCount(3)
   await fillAndAssert(groupInputs.nth(0), data.groupUsername, '题组-姓名')
-  await expect(groupContent.getByRole('combobox'), '题组手机号区号应为中国大陆 +86').toContainText('+86')
+  if (activityForm) await fillActivityMobilePrefix(groupContent, data, true)
+  await expect(groupContent.getByRole('combobox'), '题组手机号区号应与提交数据一致').toContainText(data.groupAreaCode ?? '+86')
   await fillAndAssert(groupInputs.nth(1), data.groupMobile, '题组-手机号')
   await fillAndAssert(groupInputs.nth(2), data.groupEmail, '题组-邮箱')
 
@@ -532,7 +583,7 @@ async function fillAllFields(page, fieldKeys, data, fixtures, logger, radioOptio
 
   await expect(page.locator('.fb-runtime-field-error'), '全部字段恢复合法值后不应残留校验错误').toHaveCount(0)
   logger('success', '后台单页全部题型填写和边界断言执行完成', {
-    answerFieldCount: ANSWER_FIELD_COUNT,
+    answerFieldCount: ANSWER_FIELD_COUNT + Number(Boolean(fieldKeys.gender)),
     matrixCellCount: 9,
     matrixChoiceCount: 3,
     imageFixture: fixtures.imagePath,
@@ -906,6 +957,8 @@ export async function run({
       createUrl,
       title,
       fieldKeys,
+      feedbackApprovalEnabled: isFeedbackApprovalEnabled(formBody.data.form),
+      logger,
       submissionRequestCount: () => submissionRequestCount,
     })
     expect(validatePageRequestCount, '后台单页创建流程不应调用公开端分页校验接口').toBe(0)
@@ -1017,8 +1070,9 @@ export async function run({
         fixtures,
         fieldKeys: publishedContract.fieldKeys,
       })
-      if (enhancements) {
-        const detailBody = await detailResponses[detailResponses.length - 1].json()
+      const detailBody = await detailResponses.at(-1)?.json()
+      await assertDetailAutoNumber(page.locator('.reply-detail-page__aside'), detailBody?.data)
+      if (enhancements && detailBody) {
         assertSubmissionScore(detailBody.data?.submission, expectedScore, '后台代填详情')
         const expectedSupplements = {}
         const answers = parseSubmissionRequestPayload(createResponseObject.request()).answers

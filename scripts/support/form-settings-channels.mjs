@@ -3,9 +3,11 @@ import { expect as flowExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { clickWhenReady, waitForUiReady } from './ui-readiness.mjs'
 import { openFormSettingsMenu, openFormSettingsStep, reloadSavedFormPage } from './form-navigation.mjs'
 
-const CONFIRM = /^(确认|確認)$/
-const CATEGORY = /^(设置分类|設定分類)(?:[:：].*)?$/
-const TAG = /^(设置标签|設定標籤)(?:[:：].*)?$/
+const CONFIRM = /^(确认|確認|Confirm)$/i
+const CATEGORY = /^(设置分类|設定分類|Set category)(?:[:：].*)?$/i
+const TAG = /^(设置标签|設定標籤|Set tag)(?:[:：].*)?$/i
+const BEHAVIOR = /^(按行为设定|按行為設定|Set by behavior)$/i
+const SUBMITTED = /^(提交成功|Submitted successfully|Submitted Success|Submission successful)$/i
 
 function waitForResponse(page, method, path, payloadPredicate = () => true) {
   return page.waitForResponse(response => {
@@ -63,19 +65,49 @@ async function checked(control) {
     || await control.getAttribute('data-state') === 'checked'
 }
 
-async function selectFirstCheckboxOption(page, trigger, selected, label) {
+export async function checkCategorySearch(panel, options, label) {
+  const input = panel.locator('input.fb-runtime-select-search-input')
+  await flowExpect(input, `${label}下拉应提供搜索输入框`).toBeVisible()
+  await flowExpect(input, `${label}重新打开后应清空上次搜索`).toHaveValue('')
+  const rows = panel.locator('[role="option"], label:has([role="checkbox"])')
+  const names = options.map(option => option.name)
+  await expect(rows, `${label}初始列表应与接口顺序一致`).toHaveText(names)
+  const query = names[0].trim()
+  await input.fill(query)
+  const matches = names.filter(name => name.toLowerCase().includes(query.toLowerCase()))
+  await expect(rows, `${label}搜索应仅保留匹配项`).toHaveText(matches)
+  let missing = 'autotest-no-match'
+  while (names.some(name => name.toLowerCase().includes(missing))) missing += 'x'
+  await input.fill(missing)
+  await expect(rows, `${label}无匹配时应清空选项`).toHaveCount(0)
+  await expect(panel.getByText(/^(暂无匹配项|暫無匹配項|No matching items)$/i), `${label}应显示无结果提示`).toBeVisible()
+  await clickWhenReady(panel.locator('button.fb-runtime-select-search-clear'))
+  await flowExpect(input, `${label}清空按钮应清除关键词`).toHaveValue('')
+  await expect(rows, `${label}清空后应恢复全部选项`).toHaveText(names)
+  await input.fill(query)
+  await flowExpect(rows.first(), `${label}选择前应保留匹配项`).toHaveText(names[0])
+}
+
+async function selectFirstCheckboxOption(page, trigger, options, label) {
+  const selected = options[0]
   await clickWhenReady(trigger)
   const popoverId = await trigger.getAttribute('aria-controls')
   flowExpect(popoverId, `${label}按钮应关联多选浮层`).toBeTruthy()
   const popover = page.locator(`[id=${JSON.stringify(popoverId)}][role="dialog"]`)
   await flowExpect(popover, `${label}多选浮层应可见`).toBeVisible()
+  await checkCategorySearch(popover, options, label)
   const firstLabel = popover.locator('label').first()
   await expect(firstLabel, `${label}首项应匹配接口返回的第一个${label}`).toHaveText(selected.name)
   const checkbox = firstLabel.getByRole('checkbox')
   if (!await checked(checkbox)) await clickWhenReady(checkbox)
   await expect(checkbox, `应选中第一个${label}`).toBeChecked()
-  await clickWhenReady(popover.getByRole('button', { name: /^(完成|完成选择|完成選擇)$/ }))
+  await clickWhenReady(popover.getByRole('button', { name: /^(完成|完成选择|完成選擇|Done)$/i }))
   await expect(trigger, `${label}按钮应回显第一个${label}`).toContainText(selected.name)
+  await clickWhenReady(trigger)
+  await flowExpect(popover.locator('input.fb-runtime-select-search-input'), `${label}重开应重置搜索`).toHaveValue('')
+  await expect(popover.locator('label'), `${label}重开应恢复全部选项`).toHaveCount(options.length)
+  await expect(checkbox, `${label}搜索重置后应保留已选项`).toBeChecked()
+  await clickWhenReady(popover.getByRole('button', { name: /^(完成|完成选择|完成選擇|Done)$/i }))
 }
 
 export function assertClassificationTagOptionsAvailable(selectedCategory, selectedTag) {
@@ -103,7 +135,7 @@ export async function configureFormClassificationTags({
   page, formId, logger = () => {}, assertOptionsAvailable = assertClassificationTagOptionsAvailable,
 }) {
   logger('info', '进入分类与标签，读取当前环境可选分类和标签')
-  const control = page.getByRole('switch', { name: /^(启用分类标签设定|啟用分類標籤設定)$/ })
+  const control = page.getByRole('switch', { name: /^(启用分类标签设定|啟用分類標籤設定|Enable category and tag settings)$/i })
   const [categoryResponse, tagResponse] = await Promise.all([
     waitForResponse(page, 'GET', '/be/form/contact/category'),
     waitForResponse(page, 'GET', '/be/form/contact/tag'),
@@ -128,19 +160,21 @@ export async function configureFormClassificationTags({
     expect(Number(enabled.enabled), '分类标签设定开启请求应为 enabled=1').toBe(1)
   }
   await flowExpect.poll(() => checked(control), { message: '分类标签设定开关必须开启' }).toBe(true)
-  await clickWhenReady(page.getByRole('button', { name: /^(按行为设定|按行為設定)$/ }))
+  await clickWhenReady(page.getByRole('button', { name: BEHAVIOR }))
   const behaviorSection = page.locator('section').filter({
-    has: page.getByRole('button', { name: /^(按行为设定说明|按行為設定說明)$/ }),
+    has: page.getByRole('button', { name: /^(按行为设定说明|按行為設定說明|Set by behavior help)$/i }),
   }).last()
   await flowExpect(behaviorSection, '按行为设定编辑区应唯一可见').toHaveCount(1)
   const rows = page.locator('[id^="category-tag-behavior-row-"]')
   const previousCount = await rows.count()
-  await clickWhenReady(behaviorSection.getByRole('button', { name: /^\+?\s*(添加|新增|继续添加|繼續添加)$/ }))
+  await clickWhenReady(behaviorSection.getByRole('button', { name: /^\+?\s*(添加|新增|继续添加|繼續添加|Add|Add more)$/i }))
   await flowExpect(rows, '应新增一条按行为设定规则').toHaveCount(previousCount + 1)
   const row = rows.last()
   await clickWhenReady(row.getByRole('combobox').first())
-  await clickWhenReady(page.getByRole('option', { name: /^提交成功$/ }))
-  await expect(row.getByRole('combobox').first(), '分类标签规则的用户行为应为提交成功').toHaveText('提交成功')
+  const submitted = page.getByRole('option', { name: SUBMITTED })
+  const submittedLabel = (await submitted.innerText()).trim()
+  await clickWhenReady(submitted)
+  await expect(row.getByRole('combobox').first(), '分类标签规则的用户行为应为提交成功').toHaveText(submittedLabel)
 
   if (selectedCategory) {
     const combobox = row.getByRole('combobox', { name: CATEGORY })
@@ -148,17 +182,23 @@ export async function configureFormClassificationTags({
     const categoryControl = combobox.or(button).filter({ visible: true })
     await flowExpect(categoryControl, '分类选择控件应唯一可见').toHaveCount(1)
     if (await button.isVisible()) {
-      await selectFirstCheckboxOption(page, button, selectedCategory, '分类')
+      await selectFirstCheckboxOption(page, button, categories, '分类')
     } else {
       await clickWhenReady(combobox)
-      const option = page.getByRole('option').first()
+      const panel = page.getByRole('listbox').filter({ visible: true })
+      await checkCategorySearch(panel, categories, '分类')
+      const option = panel.getByRole('option').first()
       await expect(option, '分类下拉首项应匹配接口返回的第一个分类').toHaveText(selectedCategory.name)
       await clickWhenReady(option)
       await expect(combobox, '应选中第一个分类').toHaveText(selectedCategory.name)
+      await clickWhenReady(combobox)
+      await flowExpect(panel.locator('input.fb-runtime-select-search-input'), '分类重开应重置搜索').toHaveValue('')
+      await expect(panel.getByRole('option'), '分类重开应恢复全部选项').toHaveCount(categories.length)
+      await clickWhenReady(option)
     }
   }
   if (selectedTag) {
-    await selectFirstCheckboxOption(page, row.getByRole('button', { name: TAG }), selectedTag, '标签')
+    await selectFirstCheckboxOption(page, row.getByRole('button', { name: TAG }), tags, '标签')
   }
 
   const savedParameters = await savedConfig(page, formId,
@@ -172,9 +212,9 @@ export async function configureFormClassificationTags({
   const detail = await reloadDetail(page, formId, '刷新回读分类与标签配置')
   const persisted = detail?.submitted_config?.category_and_tag
   expect(persisted, '分类与标签刷新回读应与实际保存参数一致').toEqual(savedParameters)
-  await expect(page.getByRole('switch', { name: /^(启用分类标签设定|啟用分類標籤設定)$/ }), '刷新后分类与标签应保持开启').toBeChecked()
-  const summary = page.locator('section').filter({ has: page.getByRole('button', { name: /^(按行为设定|按行為設定)$/ }) }).last()
-  await expect(summary, '刷新后行为规则应回显提交成功').toContainText('提交成功')
+  await expect(control, '刷新后分类与标签应保持开启').toBeChecked()
+  const summary = page.locator('section').filter({ has: page.getByRole('button', { name: BEHAVIOR }) }).last()
+  await expect(summary, '刷新后行为规则应回显提交成功').toContainText(submittedLabel)
   if (selectedCategory) await expect(summary, '刷新后行为规则应回显选中的分类名称').toContainText(selectedCategory.name)
   if (selectedTag) await expect(summary, '刷新后行为规则应回显选中的标签名称').toContainText(selectedTag.name)
   logger('success', '分类与标签已保存并通过刷新回读', { categories: selectedCategory ? [selectedCategory] : [], tags: selectedTag ? [selectedTag] : [] })
@@ -190,9 +230,9 @@ export async function createFormShareChannel({ page, formId, channelName, logger
   await waitForUiReady(page)
   const previousCount = await cards.count()
   logger('info', '创建本次自动化测试专用分享渠道')
-  await clickWhenReady(page.getByRole('button', { name: /^(创建分享渠道|建立分享渠道)$/ }))
+  await clickWhenReady(page.getByRole('button', { name: /^(创建分享渠道|建立分享渠道|Create share channel)$/i }))
   await flowExpect(cards, '分享页应新增一个渠道卡片').toHaveCount(previousCount + 1)
-  await cards.last().getByPlaceholder(/^(渠道名称|渠道名稱)$/).fill(channelName)
+  await cards.last().getByPlaceholder(/^(渠道名称|渠道名稱|Channel name)$/i).fill(channelName)
   const shareSection = page.locator('section').filter({ has: page.locator('.share-link-add-button') }).last()
   const confirm = shareSection.getByRole('button', { name: CONFIRM })
   await flowExpect(confirm, '分享渠道短链生成完成后才可确认').toBeEnabled({ timeout: scaleTimeout(45_000) })

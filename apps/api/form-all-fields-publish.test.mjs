@@ -1153,8 +1153,8 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
         })
         document.querySelector('#confirm-collect').onclick = () => {
           document.querySelector('#collect-dialog').innerHTML = [
-            '<h2>联系人信息替换确认</h2>',
-            '<label><input type="radio" name="initial-strategy" value="ignore">忽略，不替换</label>',
+            '<h2>联系人信息更新确认</h2>',
+            '<label><input type="radio" name="initial-strategy" value="ignore">忽略，不更新</label>',
             button('确定', 'id="confirm-initial-strategy"'),
           ].join('')
           document.querySelector('#confirm-initial-strategy').onclick = async () => {
@@ -1228,12 +1228,12 @@ function mockApplicationHtml({ mainland, hasSmsBalance }) {
           ].join('')
           document.querySelector('#edit-contact').onclick = () => {
             document.querySelector('#strategy').innerHTML = [
-              '<label><input type="radio" name="strategy" value="ignore">忽略，不替换</label>',
+              '<label><input type="radio" name="strategy" value="ignore">忽略，不更新</label>',
               button('确认', 'aria-label="确认" id="confirm-contact"'),
             ].join('')
             document.querySelector('#confirm-contact').onclick = async () => {
               await api('/be/form/202/config', { method: 'PUT', body: JSON.stringify({ selected: 'ignore' }) })
-              document.querySelector('#strategy').innerHTML = '<span>忽略，不替换</span>'
+              document.querySelector('#strategy').innerHTML = '<span>忽略，不更新</span>'
             }
           }
         }
@@ -1288,6 +1288,16 @@ async function checkCompleteForm({ mainland, environmentCode, execute }) {
   let additionalSettingsCalls = 0
   const workflowEvents = []
   const notificationTemplates = {
+    original: {
+      admin: { submission_audit_approving: { email: {
+        subject: '【反馈核准】{{表单名称[form.title]}}有新反馈待处理',
+        body: '{{表单名称[form.title]}}有新反馈待处理，请完成反馈核准：{{表单链接[form.url]}}',
+      } } },
+      user: { submission_audit_rejected: { email: {
+        subject: '{{表单名称[form.title]}}反馈核准未通过',
+        body: '很抱歉，您提交的{{表单名称[form.title]}}反馈核准未通过。',
+      } } },
+    },
     customized: {
       admin: { submitted_success: { email: {
         subject: '自动化测试管理者邮件 fixture-settings-202',

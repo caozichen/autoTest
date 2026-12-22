@@ -20,14 +20,14 @@ import {
 export async function initializeMainlandContactFields(page, logger, timeoutMs = scaleTimeout(45_000)) {
   const deadline = Date.now() + timeoutMs
   const remaining = () => Math.max(1, deadline - Date.now())
-  logger('info', '内地新建表单等待首次联系人收录弹窗，完成“确认收录 → 忽略，不替换”')
+  logger('info', '内地新建表单等待首次联系人收录弹窗，完成“确认收录 → 忽略，不更新”')
   await chooseContactCollectionInDesigner(page, logger, remaining())
   // Keep this a flow blocker even when the shared helper records soft assertions.
   await flowExpect.poll(() => hasPresetContactFields(page), {
     timeout: remaining(),
     message: '内地设计器应各有一道姓名、手机号和邮箱预设题',
   }).toBe(true)
-  logger('success', '内地联系人题初始化完成：收录及“忽略，不替换”已确认，姓名、手机号、邮箱各一道')
+  logger('success', '内地联系人题初始化完成：收录及“忽略，不更新”已确认，姓名、手机号、邮箱各一道')
 }
 
 export async function configureMainlandContactSettings(page, logger) {
@@ -46,7 +46,7 @@ export async function configureMainlandContactSettings(page, logger) {
     return
   }
   await flowExpect(contactMenu, '当前内地版不提供全局收录联系人设置入口').toHaveCount(0)
-  logger('info', '内地基础设置没有全局收录联系人及冲突策略入口；收录及“忽略，不替换”已在设计器确认')
+  logger('info', '内地基础设置没有全局收录联系人及冲突策略入口；收录及“忽略，不更新”已在设计器确认')
 }
 
 export function assertMainlandClassificationTagOptionsAvailable(selectedCategory, selectedTag) {

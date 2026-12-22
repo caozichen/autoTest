@@ -66,6 +66,31 @@ const TRANSLATION_STAGE_MODULES = [
 export function inferAssertionModule(scriptId, name) {
   const text = String(name || '')
   const normalizedScriptId = String(scriptId || '')
+  if (normalizedScriptId === 'activity-public-enroll') {
+    if (/协议|分类标签|通知|预览/.test(text)) return '活动发布设置'
+    if (/扫码|二维码|查询|统计|计票|回馈|反馈|推广|联署/.test(text)) return '活动报名结果'
+    if (/付款|票价|票档|库存|票种|订单/.test(text)) return '活动现场付款'
+    if (/场次|应到|签到|人次|时段/.test(text)) return '活动场次'
+    if (/名额|满额|判重|重复报名|余量|超额/.test(text)) return '活动报名名额'
+    if (/报名者|参与者|报名记录/.test(text)) return '活动报名记录'
+    if (/报名页|公开活动|活动编号|报名时间|原文语言/.test(text)) return '活动公开报名页'
+    if (/性别/.test(text)) return '性别'
+  }
+  if (/^activity-(single|recurring|onsite)-publish$/.test(normalizedScriptId)) {
+    if (/付款|票价|档位|库存/.test(text)) return '活动现场付款'
+    if (/后台语言|原文语言|机构多语言/.test(text)) return '活动语言'
+    if (/公开报名页|公开活动摘要|公开页|报名页首屏|分享链接必须打开/.test(text)) return '活动公开报名页'
+    if (/分享|渠道/.test(text)) return '活动分享渠道'
+    if (/通知|模板/.test(text)) return '活动通知配置'
+    if (/发布前正式|正式排期检查/.test(text)) return '活动草稿隔离'
+    if (/正式场次|场次列表|场次应归属|正式时段|场次日期/.test(text)) return '活动正式场次'
+    if (/活动列表|发布结果|发布版本|列表应展示|列表应显示/.test(text)) return '活动发布与列表'
+    if (/签到/.test(text)) return '活动签到配置'
+    if (/名额|判重|重复报名|本人报名|报名截止/.test(text)) return '活动报名规则'
+    if (/时段|场次|地点|地址|活动开始日期|活动结束日期|开始时间|结束时间/.test(text)) return '活动地点与排期'
+    if (/题目|报名表|两页|第 \d+ 题|设计器|保存回读|发布前草稿|发布后详情/.test(text)) return '活动报名表设计'
+    if (/活动|草稿/.test(text)) return '活动创建与配置'
+  }
   const translationScript = TRANSLATION_SCRIPT_PATTERN.test(normalizedScriptId)
   const explicitTranslationStage = TRANSLATION_STAGE_MODULES.find(({ pattern }) => pattern.test(text))
   if (explicitTranslationStage) return explicitTranslationStage.module

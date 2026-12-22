@@ -140,8 +140,8 @@ function mockApplicationHtml() {
         }
         document.querySelector('#confirm-collect').onclick = () => {
           document.querySelector('#collect-dialog').innerHTML = [
-            '<h2>联系人信息替换确认</h2>',
-            '<label><input type="radio" name="initial-strategy" value="ignore">忽略，不替换</label>',
+            '<h2>联系人信息更新确认</h2>',
+            '<label><input type="radio" name="initial-strategy" value="ignore">忽略，不更新</label>',
             button('确定', 'id="confirm-initial-strategy"'),
           ].join('')
           document.querySelector('#confirm-initial-strategy').onclick = async () => {
@@ -182,12 +182,12 @@ function mockApplicationHtml() {
           ].join('')
           document.querySelector('#edit-contact').onclick = () => {
             document.querySelector('#strategy').innerHTML = [
-              '<label><input type="radio" name="strategy" value="ignore">忽略，不替换</label>',
+              '<label><input type="radio" name="strategy" value="ignore">忽略，不更新</label>',
               button('确认', 'aria-label="确认" id="confirm-contact"'),
             ].join('')
             document.querySelector('#confirm-contact').onclick = async () => {
               await api('/be/form/101/config', { method: 'PUT', body: JSON.stringify({ selected: 'ignore' }) })
-              document.querySelector('#strategy').innerHTML = '<span>忽略，不替换</span>'
+              document.querySelector('#strategy').innerHTML = '<span>忽略，不更新</span>'
             }
           }
         }

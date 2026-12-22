@@ -2,7 +2,7 @@ import { expect } from './recorded-expect.mjs'
 import { expect as requireExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { resolveAdminLocale } from './admin-locale.mjs'
 import { attachNetworkObserver } from './api-response-recorder.mjs'
-import { buildAdminApiPath, isTargetFeedbackReadRequest } from './submission-detail-fields.mjs'
+import { buildAdminApiPath, isTargetFeedbackReadRequest, SUBMISSION_REMARK_TAB_LABEL } from './submission-detail-fields.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './ui-readiness.mjs'
 
 const OPTIONAL_ASSISTANT_IMAGE_URL = 'https://file.lingxi.com.hk/custom/ai-assistant.png'
@@ -64,14 +64,14 @@ async function readBusiness(response, label) {
 async function openRemarkTab(page) {
   const aside = page.locator('.reply-detail-page__aside')
   const tabs = aside.locator('.reply-detail-page__tabs .arco-tabs-tab')
-  const tab = tabs.filter({ hasText: /^(备注|備註|Remarks)$/ })
+  const tab = tabs.filter({ hasText: SUBMISSION_REMARK_TAB_LABEL })
   await requireExpect(tab, '答卷详情必须显示备注标签页').toBeVisible()
   const selected = aside.locator('.reply-detail-page__tabs .arco-tabs-tab-active')
   const previous = await selected.count() === 1 ? (await selected.innerText()).trim() : ''
   if (!/\barco-tabs-tab-active\b/.test(await tab.getAttribute('class') ?? '')) await clickWhenReady(tab)
   await requireExpect(page.locator('.reply-remark__composer-card'), '切换备注标签后必须挂载备注区').toBeVisible()
   return async () => {
-    if (previous && !/^(备注|備註|Remarks)$/.test(previous)) {
+    if (previous && !SUBMISSION_REMARK_TAB_LABEL.test(previous)) {
       await clickWhenReady(tabs.filter({ hasText: new RegExp(`^${previous.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`) }))
     }
   }

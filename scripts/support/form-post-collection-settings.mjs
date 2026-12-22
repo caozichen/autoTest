@@ -169,13 +169,13 @@ export async function configureSubmissionQuota({ page, formId, content, inspectB
 }
 
 export async function configureAgreement({ page, formId, content, inspectBusinessResponse, readForm, logger }) {
-  const toggle = page.getByRole('switch', { name: /(?:用户|用戶)(?:隐私|隱私)?(?:协议|協議)(?:开关|開關)/ })
+  const toggle = page.getByRole('switch', { name: /(?:用户|用戶)(?:隐私|隱私)?(?:协议|協議)(?:开关|開關)|User (?:privacy )?agreement switch/i })
   await openFormSettingsMenu(page, 'form', { ready: toggle, formId, logger, label: '打开用户协议设定' })
   await setSwitch(toggle, true, '用户协议')
-  const nameInput = page.getByPlaceholder(/请输入自定义协议名称|請輸入自訂協議名稱/)
-  if (!await nameInput.isVisible()) await clickWhenReady(page.getByRole('button', { name: /编辑.*协议|編輯.*協議/ }))
+  const nameInput = page.getByPlaceholder(/请输入自定义协议名称|請輸入自訂協議名稱|Enter a custom agreement name/i)
+  if (!await nameInput.isVisible()) await clickWhenReady(page.getByRole('button', { name: /编辑.*协议|編輯.*協議|Edit user agreement content/i }))
   await nameInput.fill(content.name)
-  await setSwitch(page.getByRole('switch', { name: /填写前阅读开关|填寫前閱讀開關/ }), false, '填写前阅读')
+  await setSwitch(page.getByRole('switch', { name: /填写前阅读开关|填寫前閱讀開關|Read before filling switch/i }), false, '填写前阅读')
   const editor = page.locator('.privacy-policy__editor .ProseMirror[contenteditable="true"]')
   const body = await pasteSettingsRichText(editor, content.body, '用户协议')
   const { result: payload, compatibility } = await withAgreementLocaleCompatibility({ page, formId, logger },
@@ -293,14 +293,14 @@ export async function configureFeedback({ page, formId, content, imagePath, uplo
 }
 
 export async function configurePromotion({ page, formId, content, inspectBusinessResponse, readForm, redirect = 'manual' }) {
-  const toggle = page.getByRole('switch', { name: /启用推广|啟用推廣/ })
+  const toggle = page.getByRole('switch', { name: /启用推广|啟用推廣|Enable promotion/i })
   const section = page.locator('section').filter({ has: toggle }).last()
   await setSwitch(toggle, true, '底部推广')
-  const buttonInput = section.getByRole('textbox', { name: /按钮名称|按鈕名稱/ })
-  if (!await buttonInput.isVisible()) await clickWhenReady(section.getByRole('button', { name: /编辑|編輯/ }))
+  const buttonInput = section.getByRole('textbox', { name: /按钮名称|按鈕名稱|Button name/i })
+  if (!await buttonInput.isVisible()) await clickWhenReady(section.getByRole('button', { name: /编辑|編輯|Edit bottom promotion/i }))
   await buttonInput.fill(content.buttonText)
-  await clickWhenReady(section.getByRole('radio', { name: /跳转链接|跳轉連結/ }))
-  await section.getByRole('textbox', { name: /链接|連結/, exact: true }).fill(content.link)
+  await clickWhenReady(section.getByRole('radio', { name: /跳转链接|跳轉連結|Redirect link/i }))
+  await section.getByRole('textbox', { name: /链接|連結|Paste link/i, exact: true }).fill(content.link)
   const timed = section.getByRole('checkbox', { name: /^(自动跳转|自動跳轉|Automatic redirect)$/i })
   const immediate = section.getByRole('checkbox', { name: /^(立即跳转|立即跳轉|Immediate redirect)$/i })
   if (!await timed.isChecked()) await clickWhenReady(timed)
@@ -330,11 +330,14 @@ export async function configurePostCollectionSettings({
   page, formId, title, siteBaseUrl, logger, artifactWriter, imagePath,
   uploadImage, inspectBusinessResponse, readForm, setPhase,
   enhancementItems, enhancementChoices,
-}, { assertClassificationTagOptionsAvailable, signatoryEnabled = true, systemFeedbackEnabled = false } = {}) {
-  const content = createFormSettingsContent({ title, formId, siteBaseUrl })
+}, { activity, assertClassificationTagOptionsAvailable, signatoryEnabled = true, systemFeedbackEnabled = false } = {}) {
+  const content = createFormSettingsContent({ title, formId, siteBaseUrl, activity })
   const args = { page, formId, logger, inspectBusinessResponse, readForm }
-  setPhase('填报数量限制')
-  const submissionQuota = await configureSubmissionQuota({ ...args, content: content.submissionQuota })
+  let submissionQuota
+  if (content.submissionQuota) {
+    setPhase('填报数量限制')
+    submissionQuota = await configureSubmissionQuota({ ...args, content: content.submissionQuota })
+  }
   setPhase('用户协议')
   const agreement = await configureAgreement({ ...args, content: content.agreement })
   setPhase('分类与标签')
@@ -356,6 +359,7 @@ export async function configurePostCollectionSettings({
   setPhase('联署名单与系统反馈提示语')
   const signatoryList = await configureSignatoryList(args, enhancementItems, signatoryEnabled ? 1 : 2)
   const systemFeedback = await configureSystemFeedback(args, systemFeedbackEnabled ? 1 : 2)
+  setPhase('自定义回馈与底部推广')
   const feedback = await configureFeedback({ ...args, content: content.feedback, imagePath, uploadImage })
   const promotion = await configurePromotion({ ...args, content: content.promotion })
   setPhase('结果展示、查询及查看二维码')
@@ -364,7 +368,8 @@ export async function configurePostCollectionSettings({
   setPhase('创建分享渠道')
   const channel = await createFormShareChannel({ page, formId, channelName: content.channelName, logger })
   const settings = { schemaVersion: 1, runMarker: content.runMarker, environment: content.environment,
-    channel, submissionQuota, agreement, classificationTags, managerNotification, automationNotification, feedback, promotion, enhancements,
+    channel, ...(submissionQuota && { submissionQuota }), agreement, classificationTags, managerNotification,
+    automationNotification, feedback, promotion, enhancements,
     signatoryList, systemFeedback }
   assertStoredSettings(await readForm(), settings)
   if (artifactWriter) await artifactWriter.writeFile('form-settings.json', JSON.stringify(settings, null, 2), {

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "revision": 3,
+  "id": "activity-public-enroll",
+  "name": "活动公开报名与名额校验",
+  "description": "香港版 TEST 或 HK_PROD。承接 ACTIVITY_CONTRACT 和 FORM_CONTRACT，按发布时的排期核对场次。通过分享链接填写三页活动报名表，检查渠道名称、编码、答卷和名额。余量不足时验证整份拦截，否则验证手机号判重，现场付款另验订单和票档售罄。",
+  "directory": "scripts",
+  "entryFile": "activity-public-enroll.ui.spec.mjs",
+  "timeoutMs": 600000,
+  "enabled": true,
+  "inputParameters": [],
+  "responseVariableBindings": [
+    {
+      "id": "activity-public-form-id",
+      "variableName": "FORM_ID",
+      "responsePath": "formId",
+      "secret": false
+    },
+    {
+      "id": "activity-public-activity-id",
+      "variableName": "ACTIVITY_ID",
+      "responsePath": "activityId",
+      "secret": false
+    },
+    {
+      "id": "activity-public-submission-assertions",
+      "variableName": "SUBMISSION_ASSERTIONS",
+      "responsePath": "submissionAssertions",
+      "secret": false
+    },
+    {
+      "id": "activity-public-activity-enrollment-ids",
+      "variableName": "ACTIVITY_ENROLLMENT_IDS",
+      "responsePath": "enrollmentIds",
+      "secret": false
+    },
+    {
+      "id": "activity-public-activity-enrollment-contract",
+      "variableName": "ACTIVITY_ENROLLMENT_CONTRACT",
+      "responsePath": "enrollmentContract",
+      "secret": false
+    }
+  ],
+  "tags": [
+    "Playwright",
+    "UI",
+    "Headless Chrome",
+    "表单活动",
+    "活动公开报名",
+    "P0"
+  ],
+  "createdAt": "2026-12-15T00:00:00.000Z",
+  "updatedAt": "2026-12-22T07:14:34.617Z"
+}

@@ -4,6 +4,7 @@ import { expect as flowExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { clickWhenReady } from './ui-readiness.mjs'
 
 export const SUBMISSION_TIME_VALUE_SELECTOR = '.reply-submitted-at > span:not(.comp-status, .reply-unread-dot)'
+export const TOTAL_SCORE_LABEL = /^(总分|總分|Total score)$/i
 
 export function parseChoiceSupplements(value) {
   if (value === undefined) return undefined
@@ -98,9 +99,46 @@ const SORT_HEADERS = [
   ['created_at', /^(?:填报时间|填報時間|Submitted At)$/i],
   ['updated_at', /^(?:更新时间|更新時間|Updated At|Update Time)$/i],
   ['revision_no', /^(?:版本号|版本號|Version)$/i],
-  ['special_code', /^(?:特殊编号|特殊編號|Special Number)$/i],
+  ['special_code', /^(?:自动编号|自動編號|Auto number|特殊编号|特殊編號|Special Number)$/i],
   ['source', /^(?:来源|來源|Source)$/i],
+  ['total_score', TOTAL_SCORE_LABEL],
 ]
+
+export function submissionSortFields(data, includeScores = false) {
+  const fields = data?.sort_fields
+  const hasVisibility = data?.show_special_code !== undefined || data?.show_total_score !== undefined
+  // 旧版接口没有发布历史标志，仍按原脚本的计分预期选择总分。
+  if (!hasVisibility && fields === undefined) {
+    return SORT_HEADERS.map(([key]) => key).filter(key => key !== 'total_score' || includeScores)
+  }
+  flowExpect(Array.isArray(fields), '列表接口应返回排序字段数组').toBe(true)
+  if (hasVisibility) {
+    for (const key of ['special_code', 'total_score']) {
+      const visible = data[`show_${key}`]
+      flowExpect(typeof visible, `show_${key} 应明确返回布尔值`).toBe('boolean')
+      if (fields.length) {
+        flowExpect(fields.includes(key), `${key} 排序权限应与发布历史可见性一致`).toBe(visible)
+      }
+    }
+    if (includeScores) flowExpect(data.show_total_score, '有计分预期的表单应展示总分').toBe(true)
+  }
+  if (!fields.length) return []
+  for (const key of ['created_at', 'updated_at', 'revision_no', 'source']) {
+    flowExpect(fields, `已启用排序的列表必须支持 ${key}`).toContain(key)
+  }
+  return SORT_HEADERS.map(([key]) => key).filter(key =>
+    fields.includes(key) && (key !== 'total_score' || hasVisibility || includeScores))
+}
+
+export async function assertTotalScoreVisibility(labels, visible, location, { recordOnly = false } = {}) {
+  const score = labels.filter({ hasText: TOTAL_SCORE_LABEL })
+  const check = recordOnly ? expect : flowExpect
+  if (visible) {
+    await check(score, `${location}应按发布历史显示总分`).toBeVisible()
+  } else {
+    await check(score, `${location}从未启用赋分时应隐藏总分`).toBeHidden()
+  }
+}
 
 export function assertSortedRows(rows, field, descending = false) {
   flowExpect(rows.length, '排序验证需要至少两份真实提报').toBeGreaterThanOrEqual(2)
@@ -121,12 +159,23 @@ export function assertSortedRows(rows, field, descending = false) {
     `${field}必须按真实值${descending ? '降序' : '升序'}排列`).toBe(true)
 }
 
-export async function inspectSubmissionSorting(page, { apiBaseUrl, formId, includeScores = false, logger = () => undefined }) {
+export async function inspectSubmissionSorting(page, { apiBaseUrl, formId, listData, includeScores = false, logger = () => undefined }) {
   const path = `${new URL(apiBaseUrl).pathname.replace(/\/$/, '')}/be/form/${formId}/submission`
   const captures = []
-  const headers = includeScores ? [...SORT_HEADERS, ['total_score', /^(总分|總分|Total score)$/i]] : SORT_HEADERS
-  for (const [field, title] of headers) {
+  const fields = submissionSortFields(listData, includeScores)
+  for (const [field, title] of SORT_HEADERS) {
     const header = page.locator('main table thead th').filter({ has: page.locator('.arco-table-th-title').filter({ hasText: title }) })
+    if (!fields.includes(field)) {
+      // 旧版可能允许总分排序，但未提供计分样本，此时不推断控件必须隐藏。
+      if (Array.isArray(listData?.sort_fields) && !listData.sort_fields.includes(field)) {
+        await flowExpect(header.locator('.arco-table-sorter'), `${field} 无排序权限时不应显示排序控件`).toHaveCount(0)
+      }
+      continue
+    }
+    if (field === 'total_score' && listData.show_total_score === true && !await header.isVisible()) {
+      logger('warning', '页面缺少总分列，无法操作总分排序，继续检查其它字段')
+      continue
+    }
     await flowExpect(header, `${field}排序表头必须唯一`).toHaveCount(1)
     await flowExpect(header.locator('.arco-table-sorter'), `${field}必须显示真实排序控件`).toBeVisible()
     // Each column is restored to unsorted after the two directions so later
@@ -164,6 +213,7 @@ export async function inspectSubmissionSorting(page, { apiBaseUrl, formId, inclu
       captures.push({ field, sort, rows: rows.length })
     }
   }
-  logger('success', '提报列表已通过表头升降序操作与页面行序回读', { captures })
+  if (fields.length) logger('success', '提报列表已通过表头升降序操作与页面行序回读', { captures })
+  else logger('info', '当前机构未开放列表排序，已检查系统列无排序控件')
   return captures
 }

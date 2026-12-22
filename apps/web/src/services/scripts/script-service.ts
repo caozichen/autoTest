@@ -17,6 +17,7 @@ export interface ScriptService {
     ids: string[],
     context: ScriptRunContext,
     onProgress?: ScriptRunProgressHandler,
+    onStarted?: () => void,
   ): Promise<AutomationScript[]>
   stop(id: string): Promise<ScriptStopResult>
   stopExecution(executionId: string): Promise<ScriptStopResult>

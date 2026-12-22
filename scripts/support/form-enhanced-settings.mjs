@@ -5,7 +5,7 @@ import { OPTION_SCORES } from './form-scoring.mjs'
 
 const CHOICE_TYPES = ['radio', 'checkbox', 'select']
 const OPTION_QUANTITY = 9
-const CONFIRM = /^(确认|確認|确定|確定)$/
+const CONFIRM = /^(确认|確認|确定|確定|Confirm)$/i
 
 function rootItem(items, type) {
   const matches = items.filter(item => item.type_code === type && !item.group_code && item.item_kind !== 'system')
@@ -29,7 +29,7 @@ export async function configureDesignerChoices({ page, ensurePropertySwitchCheck
     const card = page.locator(`.form-field[data-component-type="${type}"][data-container-path=""]`)
     // Image-choice controls stop click propagation; select the field shell.
     await clickWhenReady(card, { position: { x: 5, y: 5 } })
-    await ensurePropertySwitchChecked(page, /选项数量上限|選項數量上限/, `${type}选项数量上限`)
+    await ensurePropertySwitchChecked(page, /选项数量上限|選項數量上限|Option quantity limit/, `${type}选项数量上限`)
     const limits = card.locator('[data-option-quota-input]')
     await flowExpect(limits, `${type}普通选项均显示数量设置`).toHaveCount(count)
     for (const limit of await limits.all()) {
@@ -38,13 +38,13 @@ export async function configureDesignerChoices({ page, ensurePropertySwitchCheck
       await expect(limit, '选项数量应回显 9').toHaveValue(String(OPTION_QUANTITY))
     }
     if (type !== 'select') {
-      await ensurePropertySwitchChecked(page, /允许补充信息|允許補充資料/, `${type}允许补充信息`)
+      await ensurePropertySwitchChecked(page, /允许补充信息|允許補充資料|Allow supplemental information/, `${type}允许补充信息`)
       const supplements = card.locator('[data-choice-supplement-option] [role="checkbox"]')
       await flowExpect(supplements, `${type}普通选项均可单独开启补充信息`).toHaveCount(count)
       for (const control of await supplements.all()) await setChecked(control, true, `${type}选项补充信息`)
     }
-    const toggle = page.locator('.fb-edit-aside').getByRole('switch', { name: /启用分数赋值|啟用分數賦值/ })
-    const dialog = page.getByRole('dialog', { name: /设置选项分数|設定選項分數/ })
+    const toggle = page.locator('.fb-edit-aside').getByRole('switch', { name: /启用分数赋值|啟用分數賦值|Enable option scoring/ })
+    const dialog = page.getByRole('dialog', { name: /设置选项分数|設定選項分數|Set option scores/ })
     if (await toggle.getAttribute('aria-checked') === 'true') {
       await clickWhenReady(page.locator('[data-option-score-settings]'))
     } else {
@@ -56,7 +56,7 @@ export async function configureDesignerChoices({ page, ensurePropertySwitchCheck
       await inputs.nth(index).fill(score)
       await inputs.nth(index).blur()
     }
-    await clickWhenReady(dialog.getByRole('button', { name: /^(保存|儲存)$/ }))
+    await clickWhenReady(dialog.getByRole('button', { name: /^(保存|儲存|Save)$/ }))
     await flowExpect(dialog, '确认计分配置后弹窗关闭').toBeHidden()
     const triggers = card.locator('[data-option-score-trigger]')
     await flowExpect(triggers, '画布仅为普通选项显示分值入口').toHaveCount(count)
@@ -67,7 +67,7 @@ export async function configureDesignerChoices({ page, ensurePropertySwitchCheck
     const target = dialog.locator('[data-option-score-value] input').nth(1)
     await flowExpect(target, '从第二个选项进入应聚焦对应的分值输入框').toBeFocused()
     await target.fill('')
-    await clickWhenReady(dialog.getByRole('button', { name: /^(保存|儲存)$/ }))
+    await clickWhenReady(dialog.getByRole('button', { name: /^(保存|儲存|Save)$/ }))
     await flowExpect(target, '无效分数应定位到当前选项').toHaveAttribute('aria-invalid', 'true')
     await clickWhenReady(dialog.getByRole('button', { name: /^(取消|Cancel)$/i }))
     await expect(triggers.nth(1), '取消无效编辑应保留原分数').toContainText(OPTION_SCORES[type][1])
@@ -153,9 +153,9 @@ async function saveSection({ page, formId, inspectBusinessResponse }, section, l
 
 export async function configureEnhancedMessageSettings(args) {
   const { page, items, choices, readForm, logger } = args
-  const display = await editSection(page, /^(结果自动显示|結果自動顯示)$/, /^(编辑结果显示设置|編輯結果顯示設定)$/)
-  for (const name of [/^投票前$/, /^(投票后|投票後)$/, /^(百分比)$/, /^(票数|票數)$/,
-    /^(单项选择|單項選擇)$/, /^(多项选择|多項選擇)$/, /^(下拉选择|下拉選擇)$/, /^(默认展开|預設展開)$/]) {
+  const display = await editSection(page, /^(结果自动显示|結果自動顯示|Automatic results)$/i, /^(编辑结果显示设置|編輯結果顯示設定|Edit result display settings)$/i)
+  for (const name of [/^(投票前|Before voting)$/i, /^(投票后|投票後|After voting)$/i, /^(百分比|Percentage)$/i, /^(票数|票數|Votes)$/i,
+    /^(单项选择|單項選擇|Single choice)$/i, /^(多项选择|多項選擇|Multiple choice)$/i, /^(下拉选择|下拉選擇|Dropdown)$/i, /^(默认展开|預設展開|Expanded by default)$/i]) {
     await setChecked(display.getByRole('checkbox', { name }), true, String(name))
   }
   const displayPayload = await saveSection(args, display, '保存结果自动显示')
@@ -164,15 +164,15 @@ export async function configureEnhancedMessageSettings(args) {
   flowExpect(displayPayload.ext_config?.result_display, 'UI 保存参数必须包含完整结果展示设置').toEqual(resultDisplay)
   expect((await readForm()).ext_config?.result_display, '结果展示保存后独立回读').toEqual(resultDisplay)
 
-  const query = await editSection(page, /^(结果查询|結果查詢)$/, /^(编辑结果查询|編輯結果查詢)$/)
-  await setChecked(query.getByRole('radio', { name: /^(字段查询|欄位查詢)$/ }), true, '字段查询方式')
+  const query = await editSection(page, /^(结果查询|結果查詢|Result lookup)$/i, /^(编辑结果查询|編輯結果查詢|Edit result lookup)$/i)
+  await setChecked(query.getByRole('radio', { name: /^(字段查询|欄位查詢|Search by fields)$/i }), true, '字段查询方式')
   const conditionItems = ['username', 'email'].map(type => rootItem(items, type))
   const resultItems = ['radio', 'checkbox'].map(type => rootItem(items, type))
-  const conditions = query.getByRole('group', { name: /^(查询条件|查詢條件)$/ })
+  const conditions = query.getByRole('group', { name: /^(查询条件|查詢條件|Search criteria)$/i })
   for (const condition of conditionItems) {
     await setChecked(conditions.getByRole('checkbox', { name: condition.label, exact: true }), true, `${condition.label}查询条件`)
   }
-  await clickWhenReady(query.getByRole('button', { name: /^(展示查询结果|展示查詢結果)$/ }))
+  await clickWhenReady(query.getByRole('button', { name: /^(展示查询结果|展示查詢結果|Result fields)$/i }))
   const picker = page.locator('[data-fb-renderer-portal][data-state="open"]')
     .filter({ has: page.getByRole('checkbox', { name: resultItems[0].label, exact: true }) }).last()
   for (const item of resultItems) await setChecked(picker.getByRole('checkbox', { name: item.label, exact: true }), true, `${item.label}查询结果`)
@@ -186,13 +186,13 @@ export async function configureEnhancedMessageSettings(args) {
     page_content: `<p>${body}</p>` })
   expect((await readForm()).ext_config?.result_query, '结果查询保存后独立回读').toEqual(resultQuery)
 
-  const qr = await editSection(page, /^(提交记录二维码|提交記錄二維碼|填报查看凭证|填報查看憑證)$/,
-    /^(编辑提交记录二维码|編輯提交記錄二維碼|编辑填报查看凭证|編輯填報查看憑證)$/)
+  const qr = await editSection(page, /^(提交记录二维码|提交記錄二維碼|填报查看凭证|填報查看憑證|Submission QR code)$/i,
+    /^(编辑提交记录二维码|編輯提交記錄二維碼|编辑填报查看凭证|編輯填報查看憑證|Edit submission QR code)$/i)
   const viewQrcode = { enabled: 1, title: '{{form_title}}－填报凭证', body: '请保存二维码，在三天内查看本次填报详情。', validity_days: 3 }
   await qr.locator('#submission-view-title').fill(viewQrcode.title)
   await qr.locator('#submission-view-body').fill(viewQrcode.body)
   await qr.locator('#submission-view-days').fill('3')
-  const qrPayload = await saveSection(args, qr, '保存提交记录二维码', /^(保存设置|儲存設定)$/)
+  const qrPayload = await saveSection(args, qr, '保存提交记录二维码', /^(保存设置|儲存設定|Save settings)$/i)
   flowExpect(qrPayload.notification_config?.submission_view_qrcode, 'UI 保存二维码三天有效期及自定义文案').toEqual(viewQrcode)
   const enhancements = { resultDisplay, resultQuery, viewQrcode, choices }
   assertEnhancedSettingsPersistence(await readForm(), enhancements)

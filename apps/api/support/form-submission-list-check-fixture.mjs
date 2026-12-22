@@ -23,7 +23,7 @@ export const ONE_PIXEL_PNG = Buffer.from(
 
 const FIXED_BASIC_FIELDS = Object.freeze([
   { key: 'created_at', label: '提交时间', filterKey: 'filter[created_at_between]' },
-  { key: 'special_code', label: '特殊编号' },
+  { key: 'special_code', label: '自动编号' },
   { key: 'source_text', label: '来源', filterKey: 'filter[source]' },
   { key: 'updated_at', label: '更新时间' },
   { key: 'revision_no', label: '版本号', filterKey: 'filter[revision_no]' },
@@ -126,7 +126,7 @@ const UI_TEXT = Object.freeze({
     unread: '未读',
     updatedAt: '更新时间',
     revision: '版本号',
-    specialCode: '特殊编号',
+    specialCode: '自动编号',
     name: '姓名',
     mobile: '手机号',
     choose: '请选择',
@@ -156,7 +156,7 @@ const UI_TEXT = Object.freeze({
     unread: '未讀',
     updatedAt: '更新時間',
     revision: '版本號',
-    specialCode: '特殊編號',
+    specialCode: '自動編號',
     name: '姓名',
     mobile: '手機號',
     choose: '請選擇',
@@ -186,7 +186,7 @@ const UI_TEXT = Object.freeze({
     unread: 'Unread',
     updatedAt: 'Updated at',
     revision: 'Revision',
-    specialCode: 'Special code',
+    specialCode: 'Auto number',
     name: 'Name',
     mobile: 'Mobile',
     choose: 'Please select',
@@ -203,6 +203,9 @@ export function createSubmissionListFixture({
   title = '自动化测试全题型表单-1788940800000',
   primaryContactName = '自动化测试用户3858',
   groupContactName = '题组联系人3859',
+  showSpecialCode = false,
+  showTotalScore = false,
+  sortingEnabled = true,
 } = {}) {
   const answersByType = {
     username: primaryContactName,
@@ -321,6 +324,13 @@ export function createSubmissionListFixture({
       message: 'success',
       data: {
         list: [record],
+        show_special_code: showSpecialCode,
+        show_total_score: showTotalScore,
+        sort_fields: sortingEnabled ? [
+          'created_at', 'updated_at', 'revision_no', 'source',
+          ...(showSpecialCode ? ['special_code'] : []),
+          ...(showTotalScore ? ['total_score'] : []),
+        ] : [],
         meta: { current_page: 1, per_page: 20, total: 1 },
       },
     },
@@ -337,8 +347,11 @@ export function createSubmissionListFixture({
       message: 'success',
       data: {
         ...record,
+        show_total_score: showTotalScore,
+        show_special_code: showSpecialCode,
         items: [primaryContactName, groupContactName].map((name, index) => ({
-          item_key: index ? 'group_username_fixture' : 'username_fixture',
+          item_key: index ? 'group_username_fixture' : 'cs_contact_name',
+          item_label: '姓名',
           group_code: index ? 'field_group_fixture' : '',
           ...(index ? { group_index: 1 } : {}),
           type_code: 'username',
@@ -463,7 +476,8 @@ export function createSubmissionListHtml({
     sourceText: fixture.sourceText,
     ui,
     basicFields: [
-      ...BASIC_SUBMISSION_FIELDS.map((field) => {
+      ...BASIC_SUBMISSION_FIELDS.filter(field => field.key !== 'special_code'
+        || fixture.submissionResponse.data.show_special_code !== false).map((field) => {
         const extra = fixture.additionalSearchFields?.find((candidate) => candidate.basicKey === field.key)
         return extra ? { ...field, filterKey: extra.key } : field
       }),
@@ -486,10 +500,13 @@ export function createSubmissionListHtml({
       <button type="button" class="arco-drawer-close-btn" aria-label="Close">×</button>
       <h2>${escapeHtml(fixture.title)}</h2>
       <img src="/fixture-assets/detail-image.png" alt="提报图片">
-      <section class="reply-kv">
+      <section class="reply-kv reply-section--response">
         <div class="reply-kv__row"><span class="reply-kv__label">姓名</span><div class="reply-kv__value">${escapeHtml(fixture.primaryContactName)} Mr.（先生）</div></div>
         <div class="reply-kv__row" data-group-code="field_group_fixture" data-group-index="1"><span class="reply-kv__label">题组 / 第 1 组 / 姓名</span><div class="reply-kv__value">${escapeHtml(fixture.groupContactName)}</div></div>
       </section>
+      ${fixture.detailResponse.data.channel?.title ? `<section class="reply-section--system">
+        <div class="reply-kv__row"><span class="reply-kv__label">渠道</span><span class="reply-kv__value">${escapeHtml(fixture.detailResponse.data.channel.title)}</span></div>
+      </section>` : ''}
     </div></div>`,
     choiceSamples: fixture.additionalSearchFields ? Object.fromEntries(
       fixture.record.answers.filter((answer) => /^(radio|checkbox|select)_/.test(answer.item_key))
@@ -995,10 +1012,13 @@ export function createSubmissionDetailHtml({ fixture, locale = 'zh-TW' } = {}) {
   <main class="reply-detail-page">
     <h2>${escapeHtml(fixture.title)}</h2>
     <img src="/fixture-assets/detail-image.png" alt="提报图片">
-    <section class="reply-kv">
+    <section class="reply-kv reply-section--response">
       <div class="reply-kv__row"><span class="reply-kv__label">姓名</span><div class="reply-kv__value">${escapeHtml(fixture.primaryContactName)} Mr.（先生）</div></div>
       <div class="reply-kv__row" data-group-code="field_group_fixture" data-group-index="1"><span class="reply-kv__label">题组 / 第 1 组 / 姓名</span><div class="reply-kv__value">${escapeHtml(fixture.groupContactName)}</div></div>
     </section>
+    ${fixture.detailResponse.data.channel?.title ? `<section class="reply-section--system">
+      <div class="reply-kv__row"><span class="reply-kv__label">渠道</span><span class="reply-kv__value">${escapeHtml(fixture.detailResponse.data.channel.title)}</span></div>
+    </section>` : ''}
     <span>${escapeHtml(ui.submissionTab)}</span>
   </main>
   <script>

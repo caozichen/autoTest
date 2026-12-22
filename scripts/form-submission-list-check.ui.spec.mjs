@@ -1,8 +1,10 @@
+import { assertAuditStatus } from './support/form-audit-checks.mjs'
+import { inspectPublishedVisibility, usesLegacySubmissionVisibility } from './support/submission-history-visibility.mjs'
 import { isTestFaviconResource } from '../shared/form-environment.mjs'
 import { assertSubmissionScore } from './support/form-scoring.mjs'
 import { checkAttachmentDownload, checkContactNotification, checkRevisionComparison } from './support/submission-release-checks.mjs'
-import { buildAdminApiPath, detailFieldRows, isTargetFeedbackReadRequest, parseFieldIdentities } from './support/submission-detail-fields.mjs'
-import { parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel, SUBMISSION_TIME_VALUE_SELECTOR } from './support/submission-management-enhancements.mjs'
+import { assertDetailAutoNumber, buildAdminApiPath, detailFieldRows, inspectDetailSections, isTargetFeedbackReadRequest, parseFieldIdentities, SUBMISSION_AUTO_NUMBER_LABEL } from './support/submission-detail-fields.mjs'
+import { assertTotalScoreVisibility, parseChoiceSupplements, inspectSubmissionSorting, choiceSearchLabel, SUBMISSION_TIME_VALUE_SELECTOR } from './support/submission-management-enhancements.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { parseSearchSamples } from './support/submission-search-samples.mjs'
 import { checkSubmissionReadState } from './support/submission-read-state.mjs'
@@ -561,6 +563,7 @@ async function openAndInspectDetail(page, {
   submissionId,
   assertions,
   mutationState,
+  listData,
 }) {
   const viewButton = row.getByRole('button', { name: VIEW_PATTERN })
   await recordAndRequireCount(viewButton, 1, '目标提报行操作栏应唯一显示查看按钮')
@@ -576,7 +579,7 @@ async function openAndInspectDetail(page, {
     '目标提报详情接口',
   ))
   const listUrl = page.url()
-  const drawer = page.locator('.submission-reply-detail-drawer .arco-drawer:visible')
+  const drawer = page.locator('.submission-reply-detail-drawer .arco-drawer:visible, .submission-reply-detail-drawer.arco-drawer:visible')
   await clickWhenReady(viewButton)
   const expectedUrl = exactDetailUrl(siteOrigin, formId, submissionId)
   await flowExpect.poll(async () => (
@@ -621,7 +624,17 @@ async function openAndInspectDetail(page, {
     }
   }
 
+  const detailData = detailInspection.body.data
+  assertAuditStatus(detailData.audit_info, 'feedback')
+  await assertDetailAutoNumber(detailRoot, detailData)
+  if (typeof detailData.show_total_score === 'boolean') {
+    await assertTotalScoreVisibility(detailRoot.locator('.reply-section--system .reply-kv__label'),
+      detailData.show_total_score, '提报详情', { recordOnly: true })
+  }
   const names = await detailNameValues(page, detailRoot, assertions.fieldIdentities)
+  const sections = await inspectDetailSections(page, detailRoot, detailData, 'page', assertions.searchSamples?.channel, 1, {
+    legacyChannel: usesLegacySubmissionVisibility(listData, detailData),
+  })
   if (assertions.attachmentFilename) await checkAttachmentDownload(page, detailRoot, assertions.attachmentFilename)
   const answerNames = []
   const collectNames = (value) => {
@@ -686,6 +699,7 @@ async function openAndInspectDetail(page, {
     presentation,
     detailUrl,
     detailResponse: detailInspection.body,
+    sections,
     actualPrimaryName,
     actualGroupName,
   }
@@ -699,7 +713,7 @@ function linkedSearchValue(basicValue) {
   return ''
 }
 
-async function fieldSettings(page) {
+async function fieldSettings(page, showSpecialCode) {
   const settingsButton = page.locator('.form-activity-preview-table-toolbar').getByRole('button', {
     name: /^(?:自定义列表字段|自訂(?:列表|清單)欄位|Custom(?:ize)? (?:List )?Fields)$/i,
   })
@@ -724,6 +738,10 @@ async function fieldSettings(page) {
   await flowExpect(basicCheckboxes.first(), '基础字段必须加载后才能开始全选').toBeAttached()
   await flowExpect(searchCheckboxes.first(), '检索字段必须加载后才能开始全选').toBeAttached()
   const basicFieldCount = await basicCheckboxes.count()
+  if (typeof showSpecialCode === 'boolean') {
+    await expect(basicCheckboxes.and(modal.locator('input[value="special_code"]')),
+      '字段设置中的自动编号应该与发布历史显隐一致').toHaveCount(showSpecialCode ? 1 : 0)
+  }
   const searchFieldCount = await searchCheckboxes.count()
   expect(basicFieldCount, '字段设置应包含基础字段').toBeGreaterThan(0)
   expect(searchFieldCount, '字段设置应包含检索字段').toBeGreaterThan(0)
@@ -1346,7 +1364,29 @@ async function runContactDateSearch(page, {
   }
 }
 
+async function inspectGroupContactDrawer(page, apiContext, submissionId, name, contacts) {
+  const records = contacts.filter(record => String(record.form_submission_id ?? record.submission_id) === String(submissionId)
+    && (record.name ?? record.username) === name)
+  flowExpect(records, '按答卷编号和题组姓名应唯一找到联系人').toHaveLength(1)
+  const row = dataRows(page).filter({ has: page.getByText(name, { exact: true }) })
+  await flowExpect(row, '题组联系人行应唯一').toHaveCount(1)
+  const pending = suppressUnhandledRejection(waitForRequiredResponse(page,
+    response => isSubmissionDetailResponse(response, { ...apiContext, submissionId }), '题组联系人详情'))
+  await clickWhenReady(row.getByRole('button', { name: VIEW_PATTERN }))
+  const detail = await readJsonResponse(await pending, '题组联系人详情')
+  const data = detail.body?.data
+  flowExpect(String(data?.submission?.id), '抽屉应加载本次提交的答卷').toBe(String(submissionId))
+  const drawer = page.locator('.arco-drawer:visible').filter({ has: page.locator('.reply-detail-drawer__body') })
+  await flowExpect(drawer, '联系人查看应打开联系人抽屉').toBeVisible()
+  await inspectDetailSections(page, drawer, data, 'contact', undefined, Number(records[0].group_index || 1))
+  await expect(drawer.locator('.reply-section--contact'), '抽屉应显示选中的题组姓名').toContainText(name)
+  await clickWhenReady(drawer.locator('.arco-drawer-close-btn'))
+  await flowExpect(drawer, '检查后应关闭联系人抽屉').toBeHidden()
+}
+
 async function runContactChecks(page, {
+  submissionId,
+  regionCode,
   apiContext,
   names,
   notificationEnabled,
@@ -1365,7 +1405,7 @@ async function runContactChecks(page, {
   await expect(contactTab, '点击后联系人信息 Tab 应成为当前 Tab')
     .toHaveClass(/arco-tabs-tab-active/)
   const contactResponse = await contactResponsePromise
-  await inspectContactResponse(contactResponse, names, '联系人列表接口')
+  const contacts = await inspectContactResponse(contactResponse, names, '联系人列表接口')
 
   const filterCard = filterCardLocator(page)
   await recordAndRequireCount(filterCard, 1, '联系人信息 Tab 应唯一显示筛选区域')
@@ -1381,6 +1421,10 @@ async function runContactChecks(page, {
     ).not.toHaveCount(0)
   }
 
+  // 内地查看会创建旧系统登录链接，仅在明确使用站内抽屉时检查。
+  if (regionCode && regionCode !== 'cn') {
+    await inspectGroupContactDrawer(page, apiContext, submissionId, names[1], contacts.records)
+  }
   const initialTargetContactRow = dataRows(page).filter({ hasText: names[0] }).first()
   const notification = await checkContactNotification(page, initialTargetContactRow, notificationEnabled, locale, environmentCode)
   const initialTargetContactText = await initialTargetContactRow.innerText().catch(() => '')
@@ -1592,6 +1636,7 @@ async function checkSubmissionList({
     }, { token: authorization, adminLocale: resolveAdminLocale(variables) })
     networkObserver = attachNetworkObserver(context, {
       initialPhase: '浏览器初始化',
+      imageDrainTimeoutMs: 10_000,
       onApiResponse: recordApiResponse,
       onResourceResponse: recordResourceResponse,
     })
@@ -1709,11 +1754,25 @@ async function checkSubmissionList({
         submissionId,
         assertions,
         mutationState,
+        listData: initialInspection.body.data,
       })
     } finally {
       mutationState.feedbackReadWindowOpen = false
     }
     const detailSubmission = detail.detailResponse?.data?.submission ?? detail.detailResponse?.data
+    assertAuditStatus(initialInspection.targetRecord.audit_info, 'feedback')
+    networkObserver.setPhase('按历次发布快照检查总分及自动编号')
+    const listData = initialInspection.body.data
+    const legacyVisibility = usesLegacySubmissionVisibility(listData, detail.detailResponse.data)
+    let publishedVisibility = null
+    if (legacyVisibility) {
+      logger('warning', '当前部署的列表和详情都没有发布历史显隐字段，本轮无法验收新版显隐契约')
+    } else {
+      publishedVisibility = await inspectPublishedVisibility(page, {
+        apiBaseUrl, formId, authorization, list: listData, detail: detail.detailResponse.data,
+      })
+      logger('info', '已读取正式版本快照并对照总分和自动编号可见性', publishedVisibility)
+    }
     const feedbackReadCount = feedbackReadSupported && detailSubmission?.is_read === false ? 1 : 0
     flowExpect(mutationState.feedbackReadRequests, '仅打开未读的目标反馈时应发送一次标记已读请求')
       .toHaveLength(feedbackReadCount)
@@ -1759,7 +1818,7 @@ async function checkSubmissionList({
     await expect(returnedTargetRow, '返回列表后目标行应包含题组外姓名').toContainText(primaryContactName)
 
     networkObserver.setPhase('全选列表与检索字段')
-    const settings = await fieldSettings(page)
+    const settings = await fieldSettings(page, listData.show_special_code)
     await persistFieldSettings(page, settings, mutationState)
     logger('info', '字段设置完成：仅点击未选项，并验证基础字段对检索字段的自动联动', {
       basicFieldCount: settings.basicFieldCount,
@@ -1778,14 +1837,31 @@ async function checkSubmissionList({
         ?? await targetRowAfterSettings.locator(LEGACY_FEEDBACK_STATUS_SELECTOR).count() > 0
       await assertFeedbackRowState(targetRowAfterSettings, { isRead: true, legacyStatus })
     }
+    if (!legacyVisibility && assertions.totalScore != null) {
+      flowExpect(listData.show_total_score, '有计分预期的提报必须展示总分').toBe(true)
+    }
+    if (!legacyVisibility || assertions.totalScore != null) {
+      await assertTotalScoreVisibility(page.locator('main table thead th .arco-table-th-title'),
+        legacyVisibility || listData.show_total_score, '提报列表', { recordOnly: !legacyVisibility })
+    }
     const rowValues = await rowValuesByHeader(page, targetRowAfterSettings)
+    if (typeof listData.show_special_code === 'boolean') {
+      const numberHeaders = [...rowValues].filter(([name]) => SUBMISSION_AUTO_NUMBER_LABEL.test(name))
+      expect(numberHeaders, '全选字段后列表应按发布历史显示自动编号').toHaveLength(listData.show_special_code ? 1 : 0)
+      if (listData.show_special_code) {
+        expect(numberHeaders[0]?.[1], '列表自动编号应与目标提报一致').toBe(returnedInspection.targetRecord.special_code || '-')
+      }
+    }
     if (assertions.attachmentFilename) {
       await checkAttachmentDownload(page, targetRowAfterSettings, assertions.attachmentFilename)
     }
     let sortingChecks = []
     if (assertions.choiceSupplements) {
-      networkObserver.setPhase('提报列表五字段 UI 排序')
-      sortingChecks = await inspectSubmissionSorting(page, { apiBaseUrl, formId, includeScores: assertions.totalScore !== undefined, logger })
+      networkObserver.setPhase('提报列表按接口权限检查 UI 排序')
+      sortingChecks = await inspectSubmissionSorting(page, {
+        apiBaseUrl, formId, listData: initialInspection.body.data,
+        includeScores: assertions.totalScore != null, logger,
+      })
     }
 
     networkObserver.setPhase('逐项验证提报检索')
@@ -1816,6 +1892,8 @@ async function checkSubmissionList({
     const notificationEnabled = authUser?.team?.features?.some(feature =>
       feature.feature_code === 'form_contact_notify' && Number(feature.enabled) === 1) ?? false
     const contactSearches = await runContactChecks(page, {
+      submissionId,
+      regionCode: authUser?.team?.region_code,
       apiContext,
       names: [primaryContactName, groupContactName],
       notificationEnabled,
@@ -1873,6 +1951,8 @@ async function checkSubmissionList({
       listUrl,
       detailUrl: detail.detailUrl,
       detailPresentation: detail.presentation,
+      detailSections: detail.sections,
+      publishedVisibility,
       title: topInformation.actualTitle,
       primaryContactName,
       groupContactName,

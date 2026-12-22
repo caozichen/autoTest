@@ -1,3 +1,6 @@
+import {
+  CONTACT_PROMPT, CONTACT_COLLECT_TITLE, CONTACT_UPDATE_TITLE, CONTACT_DIALOG_TEXT, CONTACT_IGNORE, CONTACT_SAVE,
+} from './support/contact-collection-copy.mjs'
 import { createBlankForm } from './support/form-create-entry.mjs'
 import { scaleTimeout } from './support/environment-timeouts.mjs'
 import { expect } from './support/recorded-expect.mjs'
@@ -171,7 +174,7 @@ async function screenshotFailure(page, title, artifactWriter) {
 }
 
 async function chooseContactCollectionInDesigner(page, logger) {
-  const prompt = page.getByRole('dialog').filter({ hasText: /此表单目前设置为不收录联系人|此表[單格]目前設定為不收錄聯絡人/ })
+  const prompt = page.getByRole('dialog').filter({ hasText: CONTACT_PROMPT })
   if (await prompt.isVisible().catch(() => false)) {
     logger('info', '联系人题触发全局收录提示，选择开启收录联系人')
     await clickFirstVisible([
@@ -180,36 +183,36 @@ async function chooseContactCollectionInDesigner(page, logger) {
     ], '开启收录联系人')
   }
 
-  const collectDialog = page.getByRole('dialog').filter({ hasText: /是否收录联系人|是否收錄聯絡人/ })
+  const collectDialog = page.getByRole('dialog').filter({ hasText: CONTACT_COLLECT_TITLE })
   const collectDialogVisible = await collectDialog
     .waitFor({ state: 'visible', timeout: scaleTimeout(5_000) })
     .then(() => true)
     .catch(() => false)
   if (collectDialogVisible) {
     await clickFirstVisible([
-      collectDialog.getByRole('button', { name: /确认收录到联系人|確認收錄到聯絡人/ }),
+      collectDialog.getByRole('button', { name: CONTACT_SAVE }),
     ], '确认收录到联系人')
   }
 
-  const replaceDialog = page.getByRole('dialog').filter({ hasText: /联系人信息替换确认|聯絡人資訊替換確認/ })
-  const replaceDialogVisible = await replaceDialog
+  const updateDialog = page.getByRole('dialog').filter({ hasText: CONTACT_UPDATE_TITLE })
+  const updateDialogVisible = await updateDialog
     .waitFor({ state: 'visible', timeout: scaleTimeout(collectDialogVisible ? 5_000 : 1_000) })
     .then(() => true)
     .catch(() => false)
-  if (replaceDialogVisible) {
-    await replaceDialog.getByText(/忽略，不替换|忽略，不替換/, { exact: true }).click()
+  if (updateDialogVisible) {
+    await updateDialog.getByText(CONTACT_IGNORE, { exact: true }).click()
     await waitForApiResponse(
       page,
       '/config',
       () => clickFirstVisible([
-        replaceDialog.getByRole('button', { name: /确定|確認|OK/i }),
-        replaceDialog.locator('button').last(),
-      ], '确认忽略不替换'),
+        updateDialog.getByRole('button', { name: /确定|確認|OK/i }),
+        updateDialog.locator('button').last(),
+      ], '确认忽略不更新'),
       '保存联系人收录策略',
     )
-    await expect(replaceDialog, '联系人收录设置保存后弹窗应关闭').toBeHidden()
+    await expect(updateDialog, '联系人收录设置保存后弹窗应关闭').toBeHidden()
   } else if (collectDialogVisible) {
-    throw new Error('确认收录联系人后未进入“联系人信息替换确认”步骤')
+    throw new Error('确认收录联系人后未进入“联系人信息更新确认”步骤')
   }
 }
 
@@ -228,29 +231,29 @@ async function hasAllContactFields(page) {
 async function ensureIgnoreStrategyInSettings(page, logger) {
   logger('info', '进入基础设置并打开“收录联系人设置”')
   await openFormSettingsStep(page, 'settings', { logger, label: '进入基础设置' })
-  const switchControl = page.getByRole('switch', { name: /是否收录联系人开关|是否收錄聯絡人開關/ })
+  const switchControl = page.getByRole('switch', { name: /是否收录联系人开关|是否收錄聯絡人開關|Collect contacts switch/i })
   await openFormSettingsMenu(page, 'collect-contact', { ready: switchControl, logger, label: '打开收录联系人设置' })
   await expect(switchControl, '联系人收录开关应显示').toBeVisible()
   const state = await switchControl.getAttribute('data-state')
   if (state !== 'checked' && await switchControl.getAttribute('aria-checked') !== 'true') {
     await switchControl.click()
   } else {
-    await page.getByRole('button', { name: /是否收录联系人|是否收錄聯絡人/ }).click()
+    await page.getByRole('button', { name: /是否收录联系人|是否收錄聯絡人|^Collect contacts$/i }).click()
   }
 
-  const ignoreRadio = page.getByRole('radio', { name: /忽略，不替换|忽略，不替換/ })
-  await expect(ignoreRadio, '应显示“忽略，不替换”策略').toBeVisible()
+  const ignoreRadio = page.getByRole('radio', { name: CONTACT_IGNORE })
+  await expect(ignoreRadio, '应显示“忽略，不更新”策略').toBeVisible()
   await ignoreRadio.click()
   await waitForApiResponse(
     page,
     '/config',
-    () => page.getByRole('button', { name: /确认|確認/, exact: true }).click(),
+    () => page.getByRole('button', { name: /^(确认|確認|Confirm)$/i, exact: true }).click(),
     '确认联系人收录设置',
   )
 
   await expect(switchControl, '联系人收录开关应保持开启').toHaveAttribute('data-state', 'checked')
-  await expect(page.getByText(/忽略，不替换|忽略，不替換/, { exact: true }), '设置页应回显忽略策略').toBeVisible()
-  logger('success', '联系人收录已开启，冲突策略为“忽略，不替换”')
+  await expect(page.getByText(CONTACT_IGNORE, { exact: true }), '设置页应回显忽略策略').toBeVisible()
+  logger('success', '联系人收录已开启，冲突策略为“忽略，不更新”')
 }
 
 export async function run({
@@ -337,13 +340,13 @@ export async function run({
     const contactPalette = page.locator('button[data-component-type="contactGroup"]')
     await expect(contactPalette, '设计器题型库应显示联系人快捷项').toBeVisible()
 
-    const initialCollectDialog = page.getByRole('dialog').filter({ hasText: /是否收录联系人|是否收錄聯絡人/ })
+    const initialCollectDialog = page.getByRole('dialog').filter({ hasText: CONTACT_DIALOG_TEXT })
     const initialDialogVisible = await initialCollectDialog
       .waitFor({ state: 'visible', timeout: scaleTimeout(3_000) })
       .then(() => true)
       .catch(() => false)
     if (initialDialogVisible) {
-      logger('info', '检测到设计器首次联系人收录弹窗，先完成“忽略，不替换”设置')
+      logger('info', '检测到设计器首次联系人收录弹窗，先完成“忽略，不更新”设置')
       await chooseContactCollectionInDesigner(page, logger)
     }
 

@@ -1,4 +1,5 @@
 import { createBlankForm } from './support/form-create-entry.mjs'
+import { PUBLISH_APPROVAL_BUTTON } from './support/form-audit-checks.mjs'
 import { getFormListRecords } from './support/form-list-response.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
@@ -495,7 +496,7 @@ export async function run(options, { mainland = false } = {}) {
     observer.setPhase('发布表单')
     const publishButton = page.getByRole('button', { name: /^(发布|發[佈布])$/ })
     if (!await publishButton.isVisible().catch(() => false)
-      && await page.getByRole('button', { name: /提交审核|提交審核/ }).isVisible().catch(() => false)) {
+      && await page.getByRole('button', { name: PUBLISH_APPROVAL_BUTTON }).isVisible().catch(() => false)) {
       throw new Error('当前机构要求发布审批，无法直接发布本次邮件测试表单')
     }
     await flowExpect(publishButton, '设置页必须提供直接发布入口').toBeVisible()

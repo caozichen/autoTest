@@ -1,3 +1,7 @@
+import { assertAuditStatus, assertAuditTemplates, PUBLISH_APPROVAL_BUTTON } from './support/form-audit-checks.mjs'
+import {
+  CONTACT_PROMPT, CONTACT_COLLECT_TITLE, CONTACT_UPDATE_TITLE, CONTACT_DIALOG_TEXT, CONTACT_IGNORE, CONTACT_SAVE,
+} from './support/contact-collection-copy.mjs'
 import { createBlankForm } from './support/form-create-entry.mjs'
 import { getFormListRecords } from './support/form-list-response.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
@@ -177,6 +181,7 @@ const FIELD_LABELS = Object.freeze({
   landlinePhone: '固定电话',
   address: '地址',
   birthday: '生日',
+  gender: '性别',
   input: '单行文本',
   textarea: '多行文本',
   radio: '单项选择',
@@ -452,7 +457,7 @@ async function chooseCalendarDate(page, target, displayedMonth) {
   await expect(overlay, '选择日期后浮层应关闭').toBeHidden()
 }
 
-async function uploadImageThroughBrowser(page, input, imagePath, { includeTheme = false, label }) {
+async function uploadImageThroughBrowser(page, input, imagePath, { includeTheme = false, label, onCompleted }) {
   const signaturePromise = waitForExactResponse(page, 'POST', '/base/file/browser-upload/signature')
   const completePromise = waitForExactResponse(page, 'POST', '/base/file/browser-upload/complete')
   const themePromise = includeTheme
@@ -486,6 +491,11 @@ async function uploadImageThroughBrowser(page, input, imagePath, { includeTheme 
     expect(completeOutcome.body?.data?.id, `${label}上传完成接口应返回文件 id`).toBeTruthy()
     expect(completeOutcome.body?.data?.full_path, `${label}上传完成接口应返回完整访问地址`).toBeTruthy()
   }
+  if (onCompleted) {
+    const completedUploadId = completeResponse.request().postDataJSON()?.upload_id
+    expect(completedUploadId, `${label}上传完成请求应对应本次签名`).toBe(uploadId)
+    onCompleted(completeOutcome.body?.data)
+  }
   return uploadId
 }
 
@@ -514,9 +524,9 @@ export async function dismissFormOnboarding(page) {
   // The guide is loaded after navigation; wait for its display-content request
   // before deciding whether the query controls are accessible.
   await waitForUiReady(page)
-  const guide = page.getByRole('dialog', { name: /^(产品使用引导|產品使用引導)$/ })
+  const guide = page.getByRole('dialog', { name: /^(产品使用引导|產品使用引導|Product guide)$/i })
   if (await guide.isVisible()) {
-    await clickWhenReady(guide.getByRole('button', { name: /^(关闭使用引导|關閉使用引導)$/ }))
+    await clickWhenReady(guide.getByRole('button', { name: /^(关闭使用引导|關閉使用引導|Close product guide)$/i }))
     await expect(guide, '查询列表前应关闭产品使用引导').toBeHidden()
   }
 }
@@ -562,7 +572,6 @@ async function waitForDesignerBootstrap(page, logger, timeoutMs = scaleTimeout(N
 }
 
 const CONTACT_DIALOG_TIMEOUT_MS = 45_000
-const CONTACT_DIALOG_TEXT = /此表单目前设置为不收录联系人|此表[單格]目前設定為不收錄聯絡人|是否收录联系人|是否收錄聯絡人|联系人信息替换确认|聯絡人資訊替換確認/
 
 const contactPageRequests = new WeakMap()
 function observeContactPageRequests(page) {
@@ -604,9 +613,9 @@ async function chooseContactCollectionInDesigner(page, logger, timeoutMs = scale
   const deadline = Date.now() + timeoutMs
   const remaining = () => Math.max(1, deadline - Date.now())
   const dialogs = page.getByRole('dialog')
-  const prompt = dialogs.filter({ hasText: /此表单目前设置为不收录联系人|此表[單格]目前設定為不收錄聯絡人/ })
-  const collectDialog = dialogs.filter({ hasText: /是否收录联系人|是否收錄聯絡人/ })
-  const replaceDialog = dialogs.filter({ hasText: /联系人信息替换确认|聯絡人資訊替換確認/ })
+  const prompt = dialogs.filter({ hasText: CONTACT_PROMPT })
+  const collectDialog = dialogs.filter({ hasText: CONTACT_COLLECT_TITLE })
+  const updateDialog = dialogs.filter({ hasText: CONTACT_UPDATE_TITLE })
   const visibleStep = page.locator('[role="dialog"]:visible').filter({ hasText: CONTACT_DIALOG_TEXT })
 
   observeContactPageRequests(page)
@@ -615,31 +624,31 @@ async function chooseContactCollectionInDesigner(page, logger, timeoutMs = scale
   while (true) {
     await visibleStep.first().waitFor({ state: 'visible', timeout: remaining() })
     await waitForContactPageReady(page, remaining)
-    if (await replaceDialog.isVisible()) {
-      await clickWhenReady(replaceDialog.getByText(/忽略，不替换|忽略，不替換/, { exact: true }), { timeout: remaining() })
+    if (await updateDialog.isVisible()) {
+      await clickWhenReady(updateDialog.getByText(CONTACT_IGNORE, { exact: true }), { timeout: remaining() })
       await waitForContactPageReady(page, remaining)
-      if (!await replaceDialog.isVisible()) continue
-      const confirm = replaceDialog.getByRole('button', { name: /^(确定|確定|確認|确认|OK)$/i })
-      await flowExpect(confirm, '联系人替换确认按钮应完成加载并可点击').toBeEnabled({ timeout: remaining() })
-      await warnFixedCopy(page, logger, '联系人信息替换确认按钮', await confirm.innerText(), {
+      if (!await updateDialog.isVisible()) continue
+      const confirm = updateDialog.getByRole('button', { name: /^(确定|確定|確認|确认|OK)$/i })
+      await flowExpect(confirm, '联系人更新确认按钮应完成加载并可点击').toBeEnabled({ timeout: remaining() })
+      await warnFixedCopy(page, logger, '联系人信息更新确认按钮', await confirm.innerText(), {
         'zh-CN': '确定', 'zh-HK': '確定', 'en-US': 'OK',
       })
       logger('info', '联系人弹窗已稳定，点击最终确认')
       await clickWhenReady(confirm, { timeout: remaining() })
-      await replaceDialog.waitFor({ state: 'hidden', timeout: remaining() })
+      await updateDialog.waitFor({ state: 'hidden', timeout: remaining() })
       await waitForContactPageReady(page, remaining)
       if (await visibleStep.count()) continue
       break
     }
     if (await collectDialog.isVisible()) {
-      await clickWhenReady(collectDialog.getByRole('button', { name: /确认收录到联系人|確認收錄到聯絡人/ }), { timeout: remaining() })
+      await clickWhenReady(collectDialog.getByRole('button', { name: CONTACT_SAVE }), { timeout: remaining() })
       await collectDialog.waitFor({ state: 'hidden', timeout: remaining() })
     } else if (await prompt.isVisible()) {
       logger('info', '联系人题触发全局收录提示，选择开启收录联系人')
       await clickWhenReady(prompt.getByRole('button', { name: /^(是|確認|确定|Yes)$/i }), { timeout: remaining() })
       await prompt.waitFor({ state: 'hidden', timeout: remaining() })
     }
-    if (Date.now() >= deadline) throw new Error('联系人收录弹窗加载超时，尚未完成“忽略，不替换”确认')
+    if (Date.now() >= deadline) throw new Error('联系人收录弹窗加载超时，尚未完成“忽略，不更新”确认')
   }
 
   await visibleStep.first().waitFor({ state: 'hidden', timeout: remaining() })
@@ -663,7 +672,7 @@ async function initializeContactFields(page, logger) {
     .then(() => true)
     .catch(() => false)
   if (initialDialogVisible) {
-    logger('info', '检测到设计器首次联系人收录弹窗，先完成“忽略，不替换”设置')
+    logger('info', '检测到设计器首次联系人收录弹窗，先完成“忽略，不更新”设置')
     await chooseContactCollectionInDesigner(page, logger)
   }
 
@@ -676,15 +685,14 @@ async function initializeContactFields(page, logger) {
   }
 }
 
-async function ensureFieldRequired(page, type, logger) {
+async function ensureFieldRequired(page, type, logger, field = fieldLocator(page, type)) {
   const label = FIELD_LABELS[type] || type
-  const field = fieldLocator(page, type)
   await expect(field, `${label}题应唯一存在`).toHaveCount(1)
   await clickWhenReady(field)
 
   const requiredEditor = page
     .locator('.fb-edit-aside label')
-    .filter({ hasText: /是否必填/ })
+    .filter({ hasText: /是否必填|^\s*Required\s*$/i })
   await expect(requiredEditor, `${label}题应提供唯一的“是否必填”设置`).toHaveCount(1)
   const requiredSwitch = requiredEditor.getByRole('switch')
   await expect(requiredSwitch, `${label}题的必填开关应可见`).toBeVisible()
@@ -724,23 +732,29 @@ async function addPageBreak(page, expectedPageCount, logger, label) {
   logger('info', `分页断言执行完成：预期共 ${expectedPageCount} 页`)
 }
 
-async function assertFieldStructure(page, logger) {
+export function withGenderField(sequence) {
+  const index = sequence.indexOf('birthday') + 1
+  return [...sequence.slice(0, index), 'gender', ...sequence.slice(index)]
+}
+
+async function assertFieldStructure(page, logger, activity) {
+  const sequence = activity ? withGenderField(EXPECTED_FIELD_SEQUENCE) : EXPECTED_FIELD_SEQUENCE
   const rootFields = page.locator('.form-field[data-container-path=""]')
-  await expect(rootFields, `表单根级组件总数应为 ${EXPECTED_FIELD_SEQUENCE.length}`).toHaveCount(EXPECTED_FIELD_SEQUENCE.length)
+  await expect(rootFields, `表单根级组件总数应为 ${sequence.length}`).toHaveCount(sequence.length)
   const actualTypes = await rootFields.evaluateAll((elements) => elements.map((element) => element.dataset.componentType))
-  expect(actualTypes, '三页题型顺序应为联系人、通用、高级').toEqual(EXPECTED_FIELD_SEQUENCE)
+  expect(actualTypes, '三页题型顺序应为联系人、通用、高级').toEqual(sequence)
   await expect(fieldLocator(page, 'payment'), '不应添加付款档位').toHaveCount(0)
   logger('info', '三页题型结构断言执行完成', {
     pageCount: 3,
-    contactFieldCount: CONTACT_FIELD_TYPES.length,
+    contactFieldCount: CONTACT_FIELD_TYPES.length + Number(activity),
     commonFieldCount: COMMON_FIELD_TYPES.length,
     advancedFieldCount: ADVANCED_FIELD_TYPES.length,
-    totalComponentCount: EXPECTED_FIELD_SEQUENCE.length,
-    requiredQuestionCount: REQUIRED_FIELD_TYPES.length,
+    totalComponentCount: sequence.length,
+    requiredQuestionCount: REQUIRED_FIELD_TYPES.length + Number(activity),
   })
 }
 
-async function configureFormIntroduction(page, title, logger) {
+async function configureFormIntroduction(page, title, logger, subtitle = FORM_SUBTITLE) {
   const titleEditor = page.locator('h1 .editable-div[contenteditable="true"]').first()
   await expect(titleEditor, '表单标题编辑区应可见').toBeVisible()
   await titleEditor.fill(title)
@@ -749,9 +763,9 @@ async function configureFormIntroduction(page, title, logger) {
 
   const subtitleEditor = page.locator('.fb-runtime-form-subtitle .editable-div[contenteditable="true"]')
   await expect(subtitleEditor, '表单描述纯文本编辑区应唯一存在').toHaveCount(1)
-  await subtitleEditor.fill(FORM_SUBTITLE)
+  await subtitleEditor.fill(subtitle)
   await subtitleEditor.blur()
-  await expect(subtitleEditor, '表单描述应保存为纯文本').toHaveText(FORM_SUBTITLE)
+  await expect(subtitleEditor, '表单描述应保存为纯文本').toHaveText(subtitle)
 
   const contentEditor = page.locator(
     '.fb-runtime-form-info > div > .fb-richtext-editor .ProseMirror[contenteditable="true"]',
@@ -767,28 +781,34 @@ async function configureFormIntroduction(page, title, logger) {
 
 async function configureFirstPageFields(page, logger) {
   await clickWhenReady(fieldLocator(page, 'username'))
-  await ensurePropertySwitchChecked(page, /采集称谓|採集稱謂/, '姓名题“采集称谓”')
+  await ensurePropertySwitchChecked(page, /采集称谓|採集稱謂|收集稱謂|Collect salutation|Collect title/, '姓名题“采集称谓”')
 
   await clickWhenReady(fieldLocator(page, 'idCard'))
-  await ensurePropertySwitchChecked(page, /自定义证件类型|自訂證件類型/, '身份证件“自定义证件类型”')
+  await ensurePropertySwitchChecked(page, /自定义证件类型|自訂證件類型|Custom document types/, '身份证件“自定义证件类型”')
   logger('success', '第 1 页姓名称谓和自定义证件类型已开启')
 }
 
-async function configureSecondPageFields(page, imagePath, today, endDate, logger) {
+async function configureSecondPageFields(page, imagePath, today, endDate, logger, inputTitle) {
   const inputField = fieldLocator(page, 'input')
   await clickWhenReady(inputField)
-  await ensurePropertySwitchChecked(page, /是否字数限制|是否字數限制/, '单行文本字数限制')
+  if (inputTitle) {
+    const editor = inputField.locator('.editable-div[contenteditable="true"]').first()
+    await editor.fill(inputTitle)
+    await editor.blur()
+    await expect(editor, '单行文本应显示配置的业务标题').toHaveText(inputTitle)
+  }
+  await ensurePropertySwitchChecked(page, /是否字数限制|是否字數限制|[Cc]haracter limit/, '单行文本字数限制')
   const inputLengthRange = page.locator('.fb-edit-aside .property-editor-range-number')
   await expect(inputLengthRange, '单行文本应显示唯一字数范围设置').toHaveCount(1)
-  const inputMax = inputLengthRange.getByPlaceholder(/最大值/)
+  const inputMax = inputLengthRange.getByPlaceholder(/最大值|Maximum/)
   await inputMax.fill('20')
   await inputMax.blur()
   await expect(inputMax, '单行文本最多输入数应为 20').toHaveValue('20')
 
   const radioField = fieldLocator(page, 'radio')
   await clickWhenReady(radioField)
-  await ensurePropertySwitchChecked(page, /允许用户输入|允許用戶輸入/, '单项选择允许用户输入')
-  await ensurePropertySwitchChecked(page, /添加选项图片|新增選項圖片/, '单项选择添加选项图片')
+  await ensurePropertySwitchChecked(page, /允许用户输入|允許用戶輸入|允許使用者輸入|Allow user input/, '单项选择允许用户输入')
+  await ensurePropertySwitchChecked(page, /添加选项图片|新增選項圖片|Add option image/, '单项选择添加选项图片')
   const optionImageInputs = radioField.locator(
     'input[type="file"][id^="option-image-"]:not([id$="--1"])',
   )
@@ -814,26 +834,26 @@ async function configureSecondPageFields(page, imagePath, today, endDate, logger
     'button.checkbox-option-handle:not(.fb-text-transparent)',
   )
   for (let attempts = 0; attempts < 3 && await checkboxOptionHandles.count() < 3; attempts += 1) {
-    await clickWhenReady(checkboxField.getByRole('button', { name: /添加选项|新增選項/, exact: true }))
+    await clickWhenReady(checkboxField.getByRole('button', { name: /添加选项|新增選項|Add option/, exact: true }))
   }
   await expect(checkboxOptionHandles, '多项选择至少应有 3 个普通选项').toHaveCount(3)
-  await ensurePropertySwitchChecked(page, /选择限制|選擇限制/, '多项选择数量限制')
+  await ensurePropertySwitchChecked(page, /选择限制|選擇限制|Selection limit/, '多项选择数量限制')
   const checkboxRange = page.locator('.fb-edit-aside .property-editor-range-number')
   await expect(checkboxRange, '多项选择应显示唯一数量范围设置').toHaveCount(1)
-  await checkboxRange.getByPlaceholder(/最小值/).fill('2')
-  await checkboxRange.getByPlaceholder(/最大值/).fill('3')
-  await expect(checkboxRange.getByPlaceholder(/最小值/)).toHaveValue('2')
-  await expect(checkboxRange.getByPlaceholder(/最大值/)).toHaveValue('3')
+  await checkboxRange.getByPlaceholder(/最小值|Minimum/).fill('2')
+  await checkboxRange.getByPlaceholder(/最大值|Maximum/).fill('3')
+  await expect(checkboxRange.getByPlaceholder(/最小值|Minimum/)).toHaveValue('2')
+  await expect(checkboxRange.getByPlaceholder(/最大值|Maximum/)).toHaveValue('3')
 
   await clickWhenReady(fieldLocator(page, 'number'))
-  await ensurePropertySwitchChecked(page, /设置限制|設定限制/, '数字设置限制')
+  await ensurePropertySwitchChecked(page, /设置限制|設定限制|Set limits?/, '数字设置限制')
 
   await clickWhenReady(fieldLocator(page, 'date'))
-  await ensurePropertySwitchChecked(page, /日期范围限定|日期範圍限定/, '日期范围限定')
+  await ensurePropertySwitchChecked(page, /日期范围限定|日期範圍限定|Date range limit/, '日期范围限定')
   const dateRows = page.locator('.fb-edit-aside .date-range-limit > div')
   await expect(dateRows, '日期范围应包含开始和结束日期').toHaveCount(2)
-  const startRow = dateRows.filter({ hasText: /开始日期|開始日期/ })
-  const endRow = dateRows.filter({ hasText: /结束日期|結束日期/ })
+  const startRow = dateRows.filter({ hasText: /开始日期|開始日期|Start date/ })
+  const endRow = dateRows.filter({ hasText: /结束日期|結束日期|End date/ })
   await clickWhenReady(startRow.getByRole('button').first())
   await chooseCalendarDate(page, today, today)
   await clickWhenReady(endRow.getByRole('button').first())
@@ -852,16 +872,16 @@ async function configureCascader(page, logger) {
   const cascaderField = fieldLocator(page, 'cascader')
   await clickWhenReady(cascaderField)
   const multipleButton = page.locator('.fb-edit-aside').getByRole('button', {
-    name: /^(多选|多選)$/,
+    name: /^(多选|多選|Multiple(?: select)?)$/i,
   })
   await expect(multipleButton, '级联选择题型设置应提供“多选”').toHaveCount(1)
   await clickWhenReady(multipleButton)
 
-  await clickWhenReady(cascaderField.getByRole('button', { name: /添加选项|新增選項/, exact: true }))
-  const dialog = page.getByRole('dialog').filter({ hasText: /选项设置|選項設定/ })
+  await clickWhenReady(cascaderField.getByRole('button', { name: /添加选项|新增選項|Add option/, exact: true }))
+  const dialog = page.getByRole('dialog').filter({ hasText: /选项设置|選項設定|Option settings/ })
   await expect(dialog, '级联选择应打开选项设置弹窗').toBeVisible()
-  await clickWhenReady(dialog.getByRole('tab', { name: /^(3级|3級)$/ }))
-  const batchButtons = dialog.getByRole('button', { name: /批量编辑|批量編輯/, exact: true })
+  await clickWhenReady(dialog.getByRole('tab', { name: /^(3级|3級|3 levels)$/ }))
+  const batchButtons = dialog.getByRole('button', { name: /批量编辑|批量編輯|批次編輯|Batch edit/, exact: true })
   await expect(batchButtons, '三级级联应显示三列批量编辑入口').toHaveCount(3)
 
   for (let level = 0; level < CASCADER_LEVEL_VALUES.length; level += 1) {
@@ -871,11 +891,11 @@ async function configureCascader(page, logger) {
     }).last()
     await expect(batchOverlay, `第 ${level + 1} 级批量编辑弹层应可见`).toBeVisible()
     await batchOverlay.locator('textarea').fill(CASCADER_LEVEL_VALUES[level])
-    await clickWhenReady(batchOverlay.getByRole('button', { name: /^(确定|確認)$/ }))
+    await clickWhenReady(batchOverlay.getByRole('button', { name: /^(确定|確認|確定|OK|Confirm)$/ }))
     await expect(batchOverlay, `第 ${level + 1} 级批量编辑弹层应关闭`).toBeHidden()
   }
 
-  await clickWhenReady(dialog.getByRole('button', { name: /保存设置|儲存設定/, exact: true }))
+  await clickWhenReady(dialog.getByRole('button', { name: /保存设置|儲存設定|Save settings/, exact: true }))
   await expect(dialog, '保存三级级联后设置弹窗应关闭').toBeHidden()
   logger('success', '级联选择已开启多选并配置固定三级数据', {
     path: CASCADER_LEVEL_VALUES.join(' -> '),
@@ -884,7 +904,7 @@ async function configureCascader(page, logger) {
 
 async function handleProxyEnrollmentDialog(page, formId, logger) {
   const dialog = page.getByRole('dialog').filter({
-    hasText: /支持在题组创建姓名题型并收录联系人|支持在題組建立姓名題型並收錄聯絡人/,
+    hasText: /支持在题组创建姓名题型并收录联系人|支[持援]在題組建立姓名題型並收錄聯絡人|supports proxy enrollment/,
   })
   const visible = await dialog.waitFor({ state: 'visible', timeout: scaleTimeout(2_000) })
     .then(() => true)
@@ -894,13 +914,13 @@ async function handleProxyEnrollmentDialog(page, formId, logger) {
   logger('info', '题组联系人触发代为报名确认，保存活动报名类型')
   const updatePromise = waitForExactResponse(page, 'PUT', `/be/form/${formId}/activity/update-props`)
   const detailPromise = waitForExactResponse(page, 'GET', `/be/form/${formId}`)
-  await clickWhenReady(dialog.getByRole('button', { name: /我已知悉/ }))
+  await clickWhenReady(dialog.getByRole('button', { name: /我已知悉|I understand/ }))
   await inspectBusinessResponse(await updatePromise, '保存代为报名设置')
   await inspectBusinessResponse(await detailPromise, '刷新代为报名表单详情')
   await expect(dialog, '代为报名确认完成后弹窗应关闭').toBeHidden()
 }
 
-async function addContactFieldsToGroup(page, formId, logger, checkSmsBalance) {
+async function addContactFieldsToGroup(page, formId, logger, checkSmsBalance, activity) {
   const group = fieldLocator(page, 'fieldGroup')
   await group.scrollIntoViewIfNeeded()
   await clickWhenReady(group)
@@ -926,9 +946,11 @@ async function addContactFieldsToGroup(page, formId, logger, checkSmsBalance) {
     await clickWhenReady(child)
     await ensurePropertySwitchChecked(
       page,
-      /是否收录联系人|是否收錄聯絡人/,
+      /是否收录联系人|是否收錄聯絡人|Collect contacts|Save to contacts/,
       `题组内${FIELD_LABELS[type]}收录联系人`,
     )
+    // 活动在启用多人报名后会强制要求题组内的报名者资料必填。
+    if (activity) await ensureFieldRequired(page, type, logger, child)
     // 1112 手机属性面板挂载后会读短信余额；切换下一题前等待读取完成，避免卸载时取消请求。
     if (checkSmsBalance && type === 'mobile') await waitForContactPageReady(page, () => scaleTimeout(ACTION_TIMEOUT_MS))
   }
@@ -961,7 +983,7 @@ async function configureLayoutFields(page, logger) {
   await expect(descriptionEditor).toContainText(DESCRIPTION_FIELD_CONTENT)
 
   await clickWhenReady(fieldLocator(page, 'divider'))
-  const dividerEditor = propertyLabel(page, /分割线文案|分割線文案/)
+  const dividerEditor = propertyLabel(page, /分割线文案|分割線文案|Divider text/)
   await expect(dividerEditor, '分割线文案设置应唯一存在').toHaveCount(1)
   await dividerEditor.locator('input').fill(DIVIDER_TEXT)
   await dividerEditor.locator('input').blur()
@@ -969,22 +991,23 @@ async function configureLayoutFields(page, logger) {
   logger('success', '题组后描述说明和分割线内容已补充')
 }
 
-async function uploadHeaderImageAndApplyTheme(page, imagePath, logger) {
-  const previewButton = page.getByRole('button', { name: /^(预览|預覽)$/ })
+async function uploadHeaderImageAndApplyTheme(page, imagePath, logger, { onCompleted } = {}) {
+  const previewButton = page.getByRole('button', { name: /^(预览|預覽|Preview)$/i })
   await expect(previewButton, '设计器顶部应显示预览按钮').toBeVisible()
   await clickWhenReady(previewButton)
-  await expect(page.getByText(/呈现设置|呈現設定/, { exact: true }), '预览模式应显示呈现设置').toBeVisible()
+  await expect(page.getByText(/呈现设置|呈現設定|Presentation settings/i, { exact: true }), '预览模式应显示呈现设置').toBeVisible()
   const previewSettings = page.locator('.fb-form-fields')
   const headerImageInput = previewSettings.locator('input[type="file"][accept="image/*"]')
   await expect(headerImageInput, '呈现设置中应有唯一头图上传框').toHaveCount(1)
   const uploadId = await uploadImageThroughBrowser(page, headerImageInput, imagePath, {
     includeTheme: true,
+    onCompleted,
     label: '表单头图',
   })
 
-  const colorDialog = page.getByRole('dialog').filter({ hasText: /智能色系调色盘|智能色系調色盤/ })
+  const colorDialog = page.getByRole('dialog').filter({ hasText: /智能色系调色盘|智能色系調色盤|Smart color palette/i })
   await expect(colorDialog, '头图上传后应显示智能色系调色盘').toBeVisible()
-  await clickWhenReady(colorDialog.getByRole('button', { name: /应用配色|應用配色/, exact: true }))
+  await clickWhenReady(colorDialog.getByRole('button', { name: /应用配色|應用配色|套用配色|Apply colors/i, exact: true }))
   await expect(colorDialog, '应用系统推荐配色后弹窗应关闭').toBeHidden()
   logger('success', '头图上传完成并已应用系统推荐配色', { uploadId })
   return uploadId
@@ -1006,6 +1029,9 @@ function assertSavedPayloads({
   endDate,
   radioOptionUploadIds,
   headerUploadId,
+  subtitle = FORM_SUBTITLE,
+  expectedSequence = EXPECTED_SERVER_FIELD_SEQUENCE,
+  groupTypes = CONTACT_PRESET_TYPES,
 }) {
   itemsPayload = itemsPayload && typeof itemsPayload === 'object' && !Array.isArray(itemsPayload)
     ? itemsPayload
@@ -1016,7 +1042,7 @@ function assertSavedPayloads({
   expect(Number(itemsPayload?.revision_no), '题目保存 revision_no 应至少为 1').toBeGreaterThanOrEqual(1)
   expect(configPayload?.revision_no, '题目和配置保存必须使用同一 revision_no').toBe(itemsPayload.revision_no)
   expect(itemsPayload.title, '保存标题应与设计器一致').toBe(title)
-  expect(itemsPayload.subtitle, '表单描述应以纯文本保存').toBe(FORM_SUBTITLE)
+  expect(itemsPayload.subtitle, '表单描述应以纯文本保存').toBe(subtitle)
   expect(itemsPayload.description, '表单内容应包含加粗格式').toContain('<strong>')
   expect(itemsPayload.description, '表单内容应包含无序列表').toContain('<ul>')
   for (const text of [FORM_CONTENT_HEADING, ...FORM_CONTENT_ITEMS]) {
@@ -1033,7 +1059,7 @@ function assertSavedPayloads({
   expect(
     businessItems.map((item) => item?.type_code),
     '服务端题目顺序应包含三页根组件及题组内联系人',
-  ).toEqual(EXPECTED_SERVER_FIELD_SEQUENCE)
+  ).toEqual(expectedSequence)
   for (const systemKey of SYSTEM_ITEM_KEYS) {
     expect(items.some((item) => item?.item_key === systemKey && Number(item.hidden) === 1),
       `保存 payload 应包含隐藏系统题 ${systemKey}`).toBeTruthy()
@@ -1098,8 +1124,8 @@ function assertSavedPayloads({
   const groupChildren = groupKey
     ? items.filter((item) => item?.group_code === groupKey)
     : []
-  expect(groupChildren.map((item) => item?.type_code), '题组内应保存姓名、手机号、邮箱').toEqual(CONTACT_PRESET_TYPES)
-  for (const child of groupChildren) {
+  expect(groupChildren.map((item) => item?.type_code), '题组子题应按设计顺序保存').toEqual(groupTypes)
+  for (const child of groupChildren.filter(item => CONTACT_PRESET_TYPES.includes(item.type_code))) {
     expect(child?.common_config?.collect_to_contact?.enabled,
       `题组内 ${child.type_code} 应默认收录联系人`).toBe(1)
   }
@@ -1168,23 +1194,23 @@ async function enterBasicSettings(page, logger) {
 async function ensureIgnoreStrategyInSettings(page, logger) {
   logger('info', '进入基础设置并打开“收录联系人设置”')
   await enterBasicSettings(page, logger)
-  const switchControl = page.getByRole('switch', { name: /是否收录联系人开关|是否收錄聯絡人開關/ })
+  const switchControl = page.getByRole('switch', { name: /是否收录联系人开关|是否收錄聯絡人開關|Collect contacts switch/i })
   await openFormSettingsMenu(page, 'collect-contact', { ready: switchControl, logger, label: '打开收录联系人设置' })
   await expect(switchControl, '联系人收录开关应显示').toBeVisible()
   const state = await switchControl.getAttribute('data-state')
   if (state !== 'checked' && await switchControl.getAttribute('aria-checked') !== 'true') {
     await clickWhenReady(switchControl)
   } else {
-    await clickWhenReady(page.getByRole('button', { name: /是否收录联系人|是否收錄聯絡人/ }))
+    await clickWhenReady(page.getByRole('button', { name: /是否收录联系人|是否收錄聯絡人|^Collect contacts$/i }))
   }
 
-  const ignoreRadio = page.getByRole('radio', { name: /忽略，不替换|忽略，不替換/ })
-  await expect(ignoreRadio, '应显示“忽略，不替换”策略').toBeVisible()
+  const ignoreRadio = page.getByRole('radio', { name: CONTACT_IGNORE })
+  await expect(ignoreRadio, '应显示“忽略，不更新”策略').toBeVisible()
   await clickWhenReady(ignoreRadio)
   await waitForApiResponse(
     page,
     '/config',
-    () => clickWhenReady(page.getByRole('button', { name: /确认|確認/, exact: true })),
+    () => clickWhenReady(page.getByRole('button', { name: /^(确认|確認|Confirm)$/i, exact: true })),
     '确认联系人收录设置',
   )
 
@@ -1192,8 +1218,68 @@ async function ensureIgnoreStrategyInSettings(page, logger) {
     () => isSwitchChecked(switchControl),
     { message: '联系人收录开关应保持开启' },
   ).toBe(true)
-  await expect(page.getByText(/忽略，不替换|忽略，不替換/, { exact: true }), '设置页应回显忽略策略').toBeVisible()
-  logger('success', '联系人收录已开启，冲突策略为“忽略，不替换”')
+  await expect(page.getByText(CONTACT_IGNORE, { exact: true }), '设置页应回显忽略策略').toBeVisible()
+  logger('success', '联系人收录已开启，冲突策略为“忽略，不更新”')
+}
+
+export async function designAllFields({
+  page, formId, title, subtitle, inputTitle, imagePath, today, endDate, logger, environmentCode, activity = false,
+  configureGroup = addContactFieldsToGroup,
+}) {
+  for (const type of CONTACT_PRESET_TYPES) {
+    await ensureFieldRequired(page, type, logger)
+  }
+  for (const type of CONTACT_EXTRA_TYPES) {
+    await addPaletteField(page, type, logger)
+  }
+  if (activity) await addPaletteField(page, 'gender', logger)
+  logger('success', `第 1 页联系人题添加完成，共 ${CONTACT_FIELD_TYPES.length + Number(activity)} 题且全部必填`)
+
+  await addPageBreak(page, 2, logger, '联系人题之后')
+  for (const type of COMMON_FIELD_TYPES) {
+    await addPaletteField(page, type, logger)
+  }
+  logger('success', '第 2 页通用题添加完成，共 10 题且全部必填')
+
+  await addPageBreak(page, 3, logger, '通用题之后')
+  for (const type of ADVANCED_FIELD_TYPES) {
+    await addPaletteField(page, type, logger, {
+      required: !NON_ANSWERABLE_FIELD_TYPES.has(type),
+    })
+  }
+  logger('info', '题组、描述说明和分割线是布局组件，不设置“是否必填”')
+  logger('success', '第 3 页高级题添加完成，共 10 个根组件，7 个可作答题均为必填')
+
+  await assertFieldStructure(page, logger, activity)
+
+  const richContent = await configureFormIntroduction(page, title, logger, subtitle)
+  await configureFirstPageFields(page, logger)
+  const radioOptionUploadIds = await configureSecondPageFields(
+    page,
+    imagePath,
+    today,
+    endDate,
+    logger,
+    inputTitle,
+  )
+  await configureDesignerChoices({ page, ensurePropertySwitchChecked, logger })
+  const checkSmsBalance = environmentCode === 'CN_PROD'
+  if (checkSmsBalance) {
+    const smsBalancePromise = waitForExactResponse(page, 'GET', '/be/sms/balance')
+    smsBalancePromise.catch(() => undefined)
+    await clickWhenReady(fieldLocator(page, 'mobile'))
+    const smsBalanceOutcome = await inspectBusinessResponse(await smsBalancePromise, '手机号属性短信余额')
+    flowExpect(smsBalanceOutcome.succeeded, '手机号属性短信余额必须读取成功').toBe(true)
+    const smsBalance = smsBalanceOutcome.body?.data?.remaining_num
+    flowExpect(Number.isInteger(smsBalance) && smsBalance >= 0, '短信余额必须为非负整数').toBe(true)
+    const balanceRow = page.locator('.fb-edit-aside').getByText(/^(账户短信余量|帳戶短訊餘量)$/).locator('..')
+    await expect(balanceRow, '手机号属性应显示实际短信余额').toContainText(smsBalance.toLocaleString('en-US'))
+  }
+  await configureCascader(page, logger)
+  await configureGroup(page, formId, logger, checkSmsBalance, activity)
+  await configureLayoutFields(page, logger)
+  await checkPaymentLength(page, logger)
+  return { richContent, radioOptionUploadIds }
 }
 
 export async function run({
@@ -1305,57 +1391,9 @@ export async function run({
 
     await prepareContactFields(page, logger)
 
-    for (const type of CONTACT_PRESET_TYPES) {
-      await ensureFieldRequired(page, type, logger)
-    }
-    for (const type of CONTACT_EXTRA_TYPES) {
-      await addPaletteField(page, type, logger)
-    }
-    logger('success', '第 1 页联系人题添加完成，共 7 题且全部必填')
-
-    await addPageBreak(page, 2, logger, '联系人题之后')
-    for (const type of COMMON_FIELD_TYPES) {
-      await addPaletteField(page, type, logger)
-    }
-    logger('success', '第 2 页通用题添加完成，共 10 题且全部必填')
-
-    await addPageBreak(page, 3, logger, '通用题之后')
-    for (const type of ADVANCED_FIELD_TYPES) {
-      await addPaletteField(page, type, logger, {
-        required: !NON_ANSWERABLE_FIELD_TYPES.has(type),
-      })
-    }
-    logger('info', '题组、描述说明和分割线是布局组件，不设置“是否必填”')
-    logger('success', '第 3 页高级题添加完成，共 10 个根组件，7 个可作答题均为必填')
-
-    await assertFieldStructure(page, logger)
-
-    const richContent = await configureFormIntroduction(page, title, logger)
-    await configureFirstPageFields(page, logger)
-    const radioOptionUploadIds = await configureSecondPageFields(
-      page,
-      imagePath,
-      today,
-      endDate,
-      logger,
-    )
-    await configureDesignerChoices({ page, ensurePropertySwitchChecked, logger })
-    const checkSmsBalance = environmentCode === 'CN_PROD'
-    if (checkSmsBalance) {
-      const smsBalancePromise = waitForExactResponse(page, 'GET', '/be/sms/balance')
-      smsBalancePromise.catch(() => undefined)
-      await clickWhenReady(fieldLocator(page, 'mobile'))
-      const smsBalanceOutcome = await inspectBusinessResponse(await smsBalancePromise, '手机号属性短信余额')
-      flowExpect(smsBalanceOutcome.succeeded, '手机号属性短信余额必须读取成功').toBe(true)
-      const smsBalance = smsBalanceOutcome.body?.data?.remaining_num
-      flowExpect(Number.isInteger(smsBalance) && smsBalance >= 0, '短信余额必须为非负整数').toBe(true)
-      const balanceRow = page.locator('.fb-edit-aside').getByText(/^(账户短信余量|帳戶短訊餘量)$/).locator('..')
-      await expect(balanceRow, '手机号属性应显示实际短信余额').toContainText(smsBalance.toLocaleString('en-US'))
-    }
-    await configureCascader(page, logger)
-    await addContactFieldsToGroup(page, formId, logger, checkSmsBalance)
-    await configureLayoutFields(page, logger)
-    await checkPaymentLength(page, logger)
+    const { richContent, radioOptionUploadIds } = await designAllFields({
+      page, formId, title, imagePath, today, endDate, logger, environmentCode,
+    })
     const headerUploadId = await uploadHeaderImageAndApplyTheme(page, imagePath, logger)
 
     networkObserver.setPhase('保存草稿')
@@ -1430,7 +1468,7 @@ export async function run({
     logger('info', '点击设置页“发布”按钮')
     const publishButton = page.getByRole('button', { name: /^(发布|發[佈布])$/ })
     if (!await publishButton.isVisible().catch(() => false)) {
-      const auditButton = page.getByRole('button', { name: /提交审核|提交審核/ })
+      const auditButton = page.getByRole('button', { name: PUBLISH_APPROVAL_BUTTON })
       if (await auditButton.isVisible().catch(() => false)) {
         throw new Error('当前机构要求发布审批，本脚本需要可直接发布环境；未自动绕过审批流程')
       }
@@ -1475,6 +1513,7 @@ export async function run({
     }
     const publishedRecord = publishedRecords.find((record) => String(record?.id ?? '') === String(formId))
     expect(publishedRecord, '列表接口应返回本次发布的表单').toBeTruthy()
+    assertAuditStatus(publishedRecord, 'publication')
     expect(publishedRecord?.title, '列表接口标题应匹配').toBe(title)
     expect(publishedRecord?.status, '列表接口状态应为 published').toBe('published')
     expect(Number(publishedRecord?.current_revision_no), '列表接口版本应匹配发布版本').toBe(savedRevisionNo)
@@ -1504,6 +1543,8 @@ export async function run({
     if (settings) {
       const publishedForm = formDetailResponse?.data?.form ?? formDetailResponse?.data
       const templates = await fetchFormDetail(page, apiBaseUrl, formId, authorization, 'notification/template')
+      assertAuditStatus(publishedForm.audit, 'publication')
+      assertAuditTemplates(templates.data)
       settings.publishedNotifications = assertStoredSettings(publishedForm, settings, {
         published: true, notificationTemplates: templates.data,
       })
@@ -1612,7 +1653,11 @@ export {
   FORM_CONTENT_ITEMS,
   FORM_SUBTITLE,
   REQUIRED_FIELD_TYPES,
+  addPageBreak,
+  addPaletteField,
   chooseContactCollectionInDesigner,
+  ensureHeaderImage,
+  uploadHeaderImageAndApplyTheme,
   enterBasicSettings,
   ensureIgnoreStrategyInSettings,
   ensureFieldRequired,
@@ -1629,4 +1674,4 @@ export {
   uploadImageThroughBrowser,
 }
 
-export { waitForDesignerBootstrap }
+export { waitForDesignerBootstrap, shanghaiDateParts, addLocalDays }

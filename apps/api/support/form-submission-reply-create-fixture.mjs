@@ -69,6 +69,7 @@ export function createManualSubmissionFormHtml({
   title,
   fieldKeys,
   fieldTitleOverrides = {},
+  feedbackApprovalEnabled = false,
   omitSidePanelText = '',
   simulateEmptyValidationPost = false,
   simulateRapidSecondSubmit = false,
@@ -100,14 +101,18 @@ export function createManualSubmissionFormHtml({
       `<div data-item-key="${escapeHtml(fieldKeys.groupEmail)}" data-field-key="${escapeHtml(fieldKeys.groupEmail)}"><div class="fb-runtime-field-heading">邮箱</div><input id="group-email-input" type="email" aria-label="题组邮箱"></div>`,
     )
 
-  const sidePanelHtml = ['基本信息', '变更详情', '核准记录', '备注', '特殊编号']
+  const tabs = ['基本信息', '变更详情', ...(feedbackApprovalEnabled ? ['核准记录'] : []), '备注']
     .filter((text) => text !== omitSidePanelText)
-    .map((text) => `<span>${text}</span>`)
+    .map((text) => {
+      const count = { 变更详情: '<span>（0）</span>', 备注: '<span>(0)</span>' }[text] ?? ''
+      return `<div class="arco-tabs-tab">${text}${count}</div>`
+    })
     .join('')
+  const autoNumberLabel = omitSidePanelText === '自动编号' ? '<span class="reply-kv__label">自动编号</span>' : ''
   html = replaceOnce(
     html,
     `<h1>${escapeHtml(title)}</h1>`,
-    `<header><h2>${escapeHtml(title)}</h2><p>创建后记录提交时间</p><span>编辑中</span><h3>提报信息</h3></header><aside>${sidePanelHtml}</aside>`,
+    `<header><h2>${escapeHtml(title)}</h2><p>创建后记录提交时间</p><span>编辑中</span><h3>提报信息</h3></header><aside class="reply-detail-page__aside"><div class="reply-detail-page__tabs">${tabs}</div>${autoNumberLabel}</aside>`,
     '后台创建页标题区',
   )
   html = replaceOnce(

@@ -76,11 +76,18 @@ async function createVideoSample(page) {
         recorder.onstop = resolve
         recorder.onerror = event => reject(event.error)
       })
-      recorder.start()
-      for (const color of ['#004488', '#339966', '#ffffff']) {
-        ctx.fillStyle = color
+      // Chrome may not encode a frame before the original three timers expire under load.
+      // Keep painting until the recorder delivers data, with a bounded startup window.
+      const track = stream.getVideoTracks()[0]
+      const colors = ['#004488', '#339966', '#ffffff']
+      const deadline = performance.now() + 5000
+      recorder.start(250)
+      for (let i = 0; i < colors.length || performance.now() < deadline; i++) {
+        ctx.fillStyle = colors[i % colors.length]
         ctx.fillRect(0, 0, 32, 32)
+        track.requestFrame()
         await new Promise(resolve => setTimeout(resolve, 120))
+        if (i >= colors.length - 1 && chunks.some(chunk => chunk.size > 0)) break
       }
       recorder.stop()
       await ended

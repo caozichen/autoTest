@@ -12,6 +12,19 @@ const OPEN_ID = 'lingxi_openid'
 const ON = 1
 const OFF = 2
 const INVALID_DIMENSION_CODE = 800001
+const PARAMETER_ERROR = 30002
+const LOCK_REASON = /已选择微信\s*OpenID作为判断重复维度，仅微信环境打开将保持开启且不可关闭|已選擇微信\s*OpenID作為判斷重覆維度，僅微信環境打開將保持開啟且不可關閉|WeChat OpenID is selected as a duplicate criterion, so "Open in WeChat only" stays on and cannot be turned off\./i
+
+export async function assertWechatLock(wechatToggle, locked) {
+  if (!locked) {
+    await flowExpect(wechatToggle, '未启用 OpenID 判重时应允许独立设置微信环境').toBeEnabled()
+    return
+  }
+  await flowExpect(wechatToggle, 'OpenID 判重期间仅微信环境打开应保持开启').toHaveAttribute('data-state', 'checked')
+  await flowExpect(wechatToggle, 'OpenID 判重期间微信环境开关应锁定').toBeDisabled()
+  await flowExpect(wechatToggle.locator('..'), '锁定提示应说明必须先移除微信 OpenID 判重')
+    .toHaveAttribute('aria-label', LOCK_REASON)
+}
 
 function settingsFrom(form) {
   const frequency = form?.submit_config?.frequency ?? null
@@ -72,6 +85,7 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
   const wechatToggle = page.getByRole('switch', { name: WECHAT_SWITCH })
   const origin = new URL(page.url()).origin
   const checks = []
+  let committedRule = initial
   let lastSave
   let saveAttempted = false
 
@@ -103,6 +117,12 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
   }
 
   async function saveRule(enabled, condition, wechatOnly, label) {
+    const wasUsingOpenId = committedRule.enabled === ON && committedRule.condition.includes(OPEN_ID)
+    const usesOpenId = enabled === ON && condition.includes(OPEN_ID)
+    let expectedWechatOnly
+    if (wechatEnabled && wasUsingOpenId !== usesOpenId) {
+      expectedWechatOnly = usesOpenId ? ON : OFF
+    }
     if (enabled === ON) {
       if (await toggle.getAttribute('data-state') !== 'checked') await clickWhenReady(toggle)
       else await clickWhenReady(edit)
@@ -132,21 +152,23 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
       const rule = settingsFrom(payload)
       assertSettings({ enabled: rule.enabled, condition: [...rule.condition].sort() },
         { enabled, condition: [...condition].sort() }, `${label}请求应保存指定判重规则`)
-      flowExpect(payload?.ext_config?.weixin?.only_weixin_environment,
-        `${label}的保存请求应由服务端计算微信环境限制`).toBeUndefined()
+      assertSettings(payload?.ext_config?.weixin?.only_weixin_environment, expectedWechatOnly,
+        `${label}的保存请求应按 OpenID 判重状态变化联动微信环境限制`)
     })
     const actual = settingsFrom(await readDraft())
     assertSettings({ enabled: actual.enabled, condition: [...actual.condition].sort(), wechatOnly: actual.wechatOnly },
       { enabled, condition: [...condition].sort(), wechatOnly }, `${label}后草稿独立回读应匹配`)
+    committedRule = actual
     checks.push({ label, ...actual })
   }
 
-  async function openWechatSettings(expected) {
+  async function openWechatSettings(expected, locked = false) {
     // The rule card updates its own state; reload to mount WeChat settings from persisted data.
     await reloadSavedFormPage(page, { label: '联动保存后刷新微信环境设置' })
     await openFormSettingsMenu(page, 'wechat', { ready: wechatToggle, formId, logger })
     await flowExpect(wechatToggle, '微信环境开关应回显联动后的状态')
       .toHaveAttribute('data-state', expected === ON ? 'checked' : 'unchecked')
+    await assertWechatLock(wechatToggle, locked)
   }
 
   async function setWechatOnly(wechatOnly) {
@@ -172,7 +194,7 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
     const payload = {
       revision_no: revisionNo,
       expected_edit_token: lastSave.editToken,
-      submit_config: { frequency },
+      ...(frequency === undefined ? {} : { submit_config: { frequency } }),
       ...(wechatOnly == null ? {} : {
         ext_config: { weixin: { only_weixin_environment: wechatOnly } },
       }),
@@ -187,24 +209,21 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
     }, { url, authorization, payload })
   }
 
-  async function verifyRejectedRule() {
+  async function verifyRejectedChange(label, expectedCode, frequency, wechatOnly) {
     const before = await readDraft()
-    const response = await readSaveResponse(() => requestDraftChange(before, {
-      not_allow_multiple_submissions: { enabled: ON, condition: [OPEN_ID, 'unsupported_dimension'] },
-    }))
+    const response = await readSaveResponse(() => requestDraftChange(before, frequency, wechatOnly))
     const body = await response.json()
     const code = Number(body?.code)
     if (response.ok() && code === 0) {
       lastSave = { request: response.request(), editToken: body?.data?.edit_token }
     }
     const after = await readDraft()
-    assertSettings({ http: response.status(), code }, { http: 200, code: INVALID_DIMENSION_CODE },
-      '后端应拒绝含无效维度的 OpenID 判重规则')
+    assertSettings({ http: response.status(), code }, { http: 200, code: expectedCode }, label)
     assertSettings(settingsFrom(after), settingsFrom(before), '被拒绝的保存应保留原有判重及微信限制')
     const editTokenPreserved = after.edit_token === before.edit_token
     assertSettings(editTokenPreserved, true, '被拒绝的保存应保留草稿编辑令牌')
     assertSettings(after.draft_revision_no, before.draft_revision_no, '被拒绝的保存应保留草稿版本号')
-    checks.push({ label: '拒绝无效判重维度', http: response.status(), code, editTokenPreserved,
+    checks.push({ label, http: response.status(), code, editTokenPreserved,
       draftRevision: after.draft_revision_no })
   }
 
@@ -225,9 +244,17 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
       await setWechatOnly(OFF)
     }
     await saveRule(ON, [OPEN_ID], wechatEnabled ? ON : OFF, '启用微信 OpenID 判重')
-    if (wechatEnabled) await setWechatOnly(OFF)
-    await saveRule(ON, [OPEN_ID, 'ip'], OFF, '保留微信 OpenID 切换其他判重维度')
-    if (wechatEnabled) await setWechatOnly(ON)
+    if (wechatEnabled) {
+      await openWechatSettings(ON, true)
+      // 仅提交微信设置，确保拒绝原因是已保存的 OpenID 规则。
+      await verifyRejectedChange('拒绝在 OpenID 判重期间关闭微信环境限制', PARAMETER_ERROR, undefined, OFF)
+      await openRule()
+    }
+    await saveRule(ON, [OPEN_ID, 'ip'], wechatEnabled ? ON : OFF, '保留微信 OpenID 增加 IP 判重')
+    if (wechatEnabled) {
+      await openWechatSettings(ON, true)
+      await openRule()
+    }
     await saveRule(ON, ['ip'], OFF, '移除微信 OpenID 判重维度')
     if (wechatEnabled) {
       await openWechatSettings(OFF)
@@ -239,7 +266,9 @@ export async function checkMainlandOpenIdDeduplication({ page, formId, logger, i
       await openWechatSettings(OFF)
       await openRule()
     }
-    await verifyRejectedRule()
+    await verifyRejectedChange('拒绝无效判重维度', INVALID_DIMENSION_CODE, {
+      not_allow_multiple_submissions: { enabled: ON, condition: [OPEN_ID, 'unsupported_dimension'] },
+    })
   } catch (error) {
     checkError = error
   }

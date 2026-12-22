@@ -52,9 +52,9 @@ const SELECT_MAX_ATTEMPTS = 3
 const SELECT_VISIBILITY_TIMEOUT_MS = 3_000
 const SELECT_COMMIT_TIMEOUT_MS = 1_500
 const ADDRESS_OPTION_ALIASES = Object.freeze({
-  province: Object.freeze(['广东省', '廣東省']),
-  city: Object.freeze(['深圳市']),
-  district: Object.freeze(['南山区', '南山區']),
+  province: Object.freeze(['广东省', '廣東省', 'Guangdong', 'Guangdong Province']),
+  city: Object.freeze(['深圳市', 'Shenzhen', 'Shenzhen City']),
+  district: Object.freeze(['南山区', '南山區', 'Nanshan', 'Nanshan District']),
 })
 const PAGE_VALIDATION_MAX_ATTEMPTS = 3
 const PAGE_VALIDATION_RETRY_DELAY_MS = 800
@@ -151,7 +151,7 @@ const EXPECTED_NAME_TITLES = Object.freeze([
   'Mrs.（太太）',
   'Dr.（医生/博士）',
 ])
-const IMAGE_EXTENSIONS = Object.freeze(['jpg', 'jpeg', 'png', 'gif', 'bmp'])
+const IMAGE_EXTENSIONS = Object.freeze(['jpg', 'jpeg', 'png', 'gif', 'bmp', 'psd', 'tif', 'heic', 'heif'])
 
 const PAGE_FIELD_LABELS = Object.freeze([
   ['姓名', '手机号', '邮箱', '身份证件', '固定电话', '地址', '生日'],
@@ -228,7 +228,7 @@ function assertUploadContract(item, { label, mediaType, extensions }) {
   }
 }
 
-function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedContract = null, { environmentCode } = {}) {
+function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedContract = null, { environmentCode, activity } = {}) {
   const validPayload = isRecord(payload)
   expect(validPayload, '公开表单配置接口应返回有效 JSON 对象').toBe(true)
   const safePayload = validPayload ? payload : {}
@@ -250,6 +250,11 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
   }
   const fieldKeys = resolveFormFieldKeys(items, hasLinkedFieldKeys ? linkedFieldKeys : {})
   const pageFieldKeys = pageFieldKeysFor(fieldKeys)
+  const publishedOptions = (name, section, key, fallback) => {
+    if (!activity) return fallback
+    const item = linkedContract.items.find(item => item.item_key === fieldKeys[name])
+    return item.option[section].map(option => option[key])
+  }
   const requiredFieldNames = [
     'username', 'mobile', 'email', 'idCard', 'landlinePhone', 'address', 'birthday',
     'input', 'textarea', 'radio', 'checkbox', 'select', 'number', 'date', 'time',
@@ -272,14 +277,19 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
     expect(Number(safePayload?.data?.revision_no), '公开表单版本应与前序发布脚本输出一致')
       .toBe(Number(linkedContract.revisionNo))
   }
-  expect(form?.subtitle, '公开配置描述应与发布脚本一致').toBe(FORM_SUBTITLE)
+  if (!activity) expect(form?.subtitle, '公开配置描述应与发布脚本一致').toBe(FORM_SUBTITLE)
   for (const text of [FORM_CONTENT_HEADING, ...FORM_CONTENT_ITEMS]) {
     expect(form?.description, `公开配置填写须知应包含“${text}”`).toContain(text)
   }
 
   const pageItems = items.filter((item) => item?.type_code === 'page' && !item?.group_code)
   expect(pageItems, '发布产物应保留三个分页组件').toHaveLength(3)
-  expect(items.filter((item) => item?.type_code === 'payment'), '普通全题型表单不应混入付款题').toHaveLength(0)
+  const payments = items.filter(item => item?.type_code === 'payment')
+  expect(payments, '公开页付款题数应匹配发布场景').toHaveLength(activity?.payment ? 1 : 0)
+  if (activity?.payment) {
+    fieldKeys.payment = payments[0]?.item_key
+    pageFieldKeys[2].push(fieldKeys.payment)
+  }
   for (const [name, type] of Object.entries(FIELD_TYPE_CODES)) {
     const key = fieldKeys[name]
     const item = findPublishedItem(items, key, name)
@@ -312,9 +322,9 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
     nameTitleChoices.map((choice) => (
       String(choice?.title ?? '').replace('醫生', '医生')
     )),
-    '姓名应提供四个称谓边界选项',
+    '姓名应提供当前语言的全部称谓选项',
   )
-    .toEqual(EXPECTED_NAME_TITLES)
+    .toEqual(activity?.sourceLanguage === 'en_US' ? ['Mr.', 'Ms.'] : EXPECTED_NAME_TITLES)
 
   const email = itemFor('email', '邮箱')
   expectEnabled(email?.rule_config?.regex_format?.enabled, '邮箱格式校验')
@@ -355,12 +365,12 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
   expect(Number(checkbox?.rule_config?.length?.max), '多项选择最多应选 3 项').toBe(3)
   const checkboxChoices = normalizedObjectArray(checkbox?.option?.choices, '多项选择选项')
   expect(checkboxChoices.map((choice) => choice?.name), '多项选择应保留三个选项')
-    .toEqual(['选项1', '选项2', '选项3'])
+    .toEqual(publishedOptions('checkbox', 'choices', 'name', ['选项1', '选项2', '选项3']))
 
   const select = itemFor('select', '下拉选择')
   const selectChoices = normalizedObjectArray(select?.option?.choices, '下拉选择选项')
   expect(selectChoices.map((choice) => choice?.name), '下拉选择应保留两个选项')
-    .toEqual(['选项1', '选项2'])
+    .toEqual(publishedOptions('select', 'choices', 'name', ['选项1', '选项2']))
 
   const number = itemFor('number', '数字')
   expectEnabled(number?.rule_config?.length?.enabled, '数字范围限制')
@@ -404,17 +414,24 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
   expect(Number(fieldGroup?.common_config?.allow_add_item?.min), '题组最少应有 1 组').toBe(1)
   expect(Number(fieldGroup?.common_config?.allow_add_item?.max), '题组最多应有 5 组').toBe(5)
   const groupChildren = items.filter((item) => item?.group_code === fieldKeys.fieldGroup)
-  expect(groupChildren.map((item) => item?.item_key), '题组应按姓名、手机号、邮箱顺序保存子题').toEqual([
-    fieldKeys.groupUsername,
-    fieldKeys.groupMobile,
-    fieldKeys.groupEmail,
-  ])
-  expect(groupChildren.map((item) => Number(item?.rule_config?.required?.enabled)), '题组姓名和手机号必填，邮箱保持可选')
-    .toEqual([1, 1, 2])
-  expect(groupChildren.map((item) => Number(item?.common_config?.collect_to_contact?.enabled)), '题组三项均应收录联系人')
-    .toEqual([1, 1, 1])
-  expect(groupChildren.map((item) => item?.common_config?.collect_to_contact?.anchor), '题组联系人锚点应匹配题型')
-    .toEqual(['username', 'mobile', 'email'])
+  if (activity?.enrollmentType === 'self') {
+    expect(groupChildren.map(item => item.type_code), '本人报名题组应仅保留单行文本').toEqual(['input'])
+    expect(fieldKeys.groupInput, '本人报名题组子题键应与发布一致').toBe(linkedFieldKeys.groupInput)
+    expectEnabled(groupChildren[0]?.rule_config?.required?.enabled, '本人报名题组内单行文本必填')
+  } else {
+    expect(groupChildren.map((item) => item?.item_key), '题组应按姓名、手机号、邮箱顺序保存子题').toEqual([
+      fieldKeys.groupUsername,
+      fieldKeys.groupMobile,
+      fieldKeys.groupEmail,
+    ])
+    expect(groupChildren.map((item) => Number(item?.rule_config?.required?.enabled)), '题组姓名、手机号及邮箱的必填规则')
+      .toEqual([1, 1, activity ? 1 : 2])
+    expect(groupChildren.map((item) => Number(item?.common_config?.collect_to_contact?.enabled)), '题组联系人收录规则应与报名方式一致')
+      .toEqual([1, 1, 1])
+    expect(groupChildren.map((item) => item?.common_config?.collect_to_contact?.anchor), '题组联系人锚点应匹配题型')
+      .toEqual(['username', 'mobile', 'email'])
+  }
+
 
   const description = itemFor('description', '描述说明')
   expect(description?.label, '描述说明标题应与发布脚本一致').toBe(DESCRIPTION_FIELD_TITLE)
@@ -424,8 +441,8 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
   const matrix = itemFor('matrix', '矩阵题')
   const matrixStatements = normalizedObjectArray(matrix?.option?.statements, '矩阵题行配置')
   const matrixDimensions = normalizedObjectArray(matrix?.option?.dimensions, '矩阵题列配置')
-  expect(matrixStatements.map((row) => row?.label), '矩阵题应有三行').toEqual(['题目1', '题目2', '题目3'])
-  expect(matrixDimensions.map((column) => column?.name), '矩阵题应有三列').toEqual(['项目1', '项目2', '项目3'])
+  expect(matrixStatements.map((row) => row?.label), '矩阵题应有三行').toEqual(publishedOptions('matrix', 'statements', 'label', ['题目1', '题目2', '题目3']))
+  expect(matrixDimensions.map((column) => column?.name), '矩阵题应有三列').toEqual(publishedOptions('matrix', 'dimensions', 'name', ['项目1', '项目2', '项目3']))
   const matrixChoice = itemFor('matrixChoice', '矩阵选择')
   expect(matrixChoice?.option?.choice_style, '矩阵选择应为每行单选').toBe('single')
   const matrixChoiceStatements = normalizedObjectArray(matrixChoice?.option?.statements, '矩阵选择行配置')
@@ -434,11 +451,11 @@ function assertPublishedFormContract(payload, expectedFormId = FORM_ID, linkedCo
   expect(matrixChoiceChoices, '矩阵选择应有三列').toHaveLength(3)
   const ranking = itemFor('ranking', '排序题')
   const rankingChoices = normalizedObjectArray(ranking?.option?.choices, '排序题选项')
-  expect(rankingChoices.map((choice) => choice?.name), '排序题应包含三个选项').toEqual(['选项1', '选项2', '选项3'])
+  expect(rankingChoices.map((choice) => choice?.name), '排序题应包含三个选项').toEqual(publishedOptions('ranking', 'choices', 'name', ['选项1', '选项2', '选项3']))
   expect(Number(itemFor('rating', '评分题')?.common_config?.rating_max), '评分题上边界应为 5').toBe(5)
   expect(Number(itemFor('nps', 'NPS')?.common_config?.rating_max), 'NPS 上边界应为 10').toBe(10)
 
-  expect(form?.submitted_config?.contact_collect_mode?.selected, '联系人冲突策略应为忽略、不替换').toBe('ignore')
+  expect(form?.submitted_config?.contact_collect_mode?.selected, '联系人冲突策略应为忽略、不更新').toBe('ignore')
   expectEnabled(form?.submitted_config?.contact_collect_mode?.enabled, '联系人收录')
   const headerImage = form?.theme_config?.header_image?.image
   expect(String(headerImage?.id ?? headerImage?.upload_id ?? ''), '主题应包含发布脚本上传的头图').toMatch(/\S+/)
@@ -519,6 +536,7 @@ function createTestData(now = Date.now(), emailOptions) {
     number: '100.00',
     numberTooLarge: '100.01',
     cascader: [...CASCADER_LEVEL_VALUES],
+    groupInput: `活动补充${String(now).slice(-6)}`,
     groupUsername: `题组联系人${String(now).slice(-6)}`,
     groupMobile: `138${groupSuffix}`,
     // 原逻辑：groupEmail: `group_${now}@example.com`；关闭开关后恢复。
@@ -706,7 +724,7 @@ function assertSubmissionPayload(payload, data, contract = DEFAULT_SUBMISSION_CO
     [data.nameTitle, values.nameTitle?.[data.nameTitle]],
     data.username,
   ], '姓名')
-  expectEntryValues(index, fieldKeys.mobile, [['+86', '86'], data.mobile], '手机号')
+  expectEntryValues(index, fieldKeys.mobile, [data.areaCode ? [data.areaCode, data.areaCode.slice(1)] : ['+86', '86'], data.mobile], '手机号')
   expectEntryValues(index, fieldKeys.email, [data.email], '邮箱')
   expectEntryValues(index, fieldKeys.idCard, [['身份证', 'id_card'], data.idCard], '身份证件')
   expectEntryValues(index, fieldKeys.landlinePhone, [data.landlinePhone], '固定电话')
@@ -730,9 +748,13 @@ function assertSubmissionPayload(payload, data, contract = DEFAULT_SUBMISSION_CO
     values.cascader?.[cascaderLeafIndex],
   ]], '级联选择叶子节点')
   expectMeaningfulEntry(index, fieldKeys.signature, '手写签名')
-  expectEntryValues(index, fieldKeys.groupUsername, [data.groupUsername], '题组-姓名')
-  expectEntryValues(index, fieldKeys.groupMobile, [['+86', '86'], data.groupMobile], '题组-手机号')
-  expectEntryValues(index, fieldKeys.groupEmail, [data.groupEmail], '题组-邮箱')
+  if (fieldKeys.groupInput) {
+    expectEntryValues(index, fieldKeys.groupInput, [data.groupInput], '题组-单行文本')
+  } else {
+    expectEntryValues(index, fieldKeys.groupUsername, [data.groupUsername], '题组-姓名')
+    expectEntryValues(index, fieldKeys.groupMobile, [data.groupAreaCode ? [data.groupAreaCode, data.groupAreaCode.slice(1)] : ['+86', '86'], data.groupMobile], '题组-手机号')
+    expectEntryValues(index, fieldKeys.groupEmail, [data.groupEmail], '题组-邮箱')
+  }
   for (const answer of data.matrix.flat()) {
     expectEntryValues(index, fieldKeys.matrix, [answer], '矩阵题')
   }
@@ -749,11 +771,11 @@ function assertSubmissionPayload(payload, data, contract = DEFAULT_SUBMISSION_CO
   expectEntryValues(index, fieldKeys.rating, [data.rating], '评分题')
   expectEntryValues(index, fieldKeys.nps, [data.nps], 'NPS')
 
+  if (fieldKeys.gender) expectEntryValues(index, fieldKeys.gender, ['female'], '性别')
   const answeredKeys = [
+    ...[fieldKeys.gender, fieldKeys.payment].filter(Boolean),
     ...(contract?.requiredRootKeys || REQUIRED_ROOT_FIELD_KEYS),
-    fieldKeys.groupUsername,
-    fieldKeys.groupMobile,
-    fieldKeys.groupEmail,
+    ...(fieldKeys.groupInput ? [fieldKeys.groupInput] : [fieldKeys.groupUsername, fieldKeys.groupMobile, fieldKeys.groupEmail]),
   ]
   for (const key of answeredKeys) {
     expect(index.has(key), `提交 JSON 不应遗漏 ${key}`).toBeTruthy()
@@ -1271,7 +1293,7 @@ async function assertVisibleSubmissionResult(
     ? options
     : expectedFormIdOrOptions
   const result = page.locator(SUBMISSION_RESULT_SELECTOR)
-  await expect(result, '提交后应挂载唯一的普通表单结果页组件').toHaveCount(1, { timeout })
+  await expect(result, '提交后应挂载唯一的结果页组件').toHaveCount(1, { timeout })
   const resultCount = await result.count()
   if (resultCount !== 1) {
     expect(null, '结果页组件应属于当前表单').toBe(expectedFormId)
@@ -1317,15 +1339,15 @@ function waitForSubmissionResultRead(page, publicOrigin, formId) {
   }, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
 }
 
-function assertSuccessfulStatus(data) {
-  flowExpect(data?.submission_status, '普通表单提交业务状态必须为成功').toBe('submitted_success')
+function assertSuccessfulStatus(data, expectedStatus = 'submitted_success') {
+  flowExpect(data?.submission_status, '提交结果业务状态应匹配当前场景').toBe(expectedStatus)
   flowExpect([1, 2], '结果接口必须返回有效的系统反馈提示语开关').toContain(data?.show_submission_status_text)
   for (const key of ['submission_status_title', 'submission_status_text']) {
     flowExpect(data?.[key], `提交结果 ${key} 必须包含实际文案`).toMatch(/\S/)
   }
 }
 
-async function assertSubmissionResultRead(response, { formId, submissionId, credential, postData, expectedScore }) {
+async function assertSubmissionResultRead(response, { formId, submissionId, credential, postData, expectedScore, expectedStatus }) {
   const body = await response.json()
   flowExpect(response.ok(), '提交结果读取接口 HTTP 必须成功').toBe(true)
   flowExpect(Number(body?.code), '提交结果读取接口业务码必须为 0').toBe(0)
@@ -1334,7 +1356,7 @@ async function assertSubmissionResultRead(response, { formId, submissionId, cred
   // Never include credentials as assertion operands or ordinary run variables.
   flowExpect(Boolean(credential && response.request().headers()['x-form-result-token'] === credential), '结果读取必须使用本次提交签发的临时凭证').toBe(true)
   expect(Object.hasOwn(body.data, 'answers'), '普通结果页不得请求或返回完整答案').toBe(false)
-  assertSuccessfulStatus(body.data)
+  assertSuccessfulStatus(body.data, expectedStatus)
   for (const key of ['submission_status', 'submission_status_title', 'submission_status_text', 'show_submission_status_text']) {
     flowExpect(body.data[key], `结果回读 ${key} 应与本次提交一致`).toBe(postData[key])
   }
@@ -1572,6 +1594,384 @@ export function assertSubmissionQuotaRejection(submission, expected) {
   flowExpect(submission.body?.data?.result_token, '满额拦截不得签发成功结果凭证').toBeUndefined()
 }
 
+// 普通表单和活动共用三页填写及边界校验，最终提交、业务结果和名额由各自的入口处理。
+export async function fillPublishedPages({
+  page, publicOrigin, apiBaseUrl, signal, logger, networkObserver, setAttemptPhase,
+  data, fixtures, publishedConfigBody, publishedContract, linkedFormContract, enhancements,
+  getValidationCount, getSubmissionCount, attempt, activity = false,
+}) {
+  const { fieldKeys: FIELD_KEYS, pageFieldKeys: PAGE_FIELD_KEYS, formId: configuredFormId } = publishedContract
+  const pageLabels = PAGE_FIELD_LABELS.map(labels => [...labels])
+  if (FIELD_KEYS.gender) pageLabels[0].push('性别')
+  if (FIELD_KEYS.payment) pageLabels[2].push('付款档位')
+  const pageCounts = pageLabels.map(labels => labels.length)
+  let pageValidationChecks
+  setAttemptPhase('第 1 页空表校验')
+  await assertCurrentPage(page, 1, PAGE_FIELD_KEYS[0], pageLabels[0], pageCounts[0], logger)
+  await assertClientValidationBlocked(page, {
+    currentPage: 1,
+    expectedFields: PAGE_FIELD_KEYS[0].map((key, index) => ({ key, label: pageLabels[0][index] })),
+    getMutationCount: getValidationCount,
+    pageFieldKeys: PAGE_FIELD_KEYS,
+    logger,
+  })
+  // Finish the old document's API bodies and images before intentionally
+  // replacing it. A quick reload can otherwise strand Chrome network events.
+  const initialNetworkComplete = await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger })
+  flowExpect(initialNetworkComplete, '空表校验后，公开页接口或资源必须加载完成后才能重新加载及继续提报').toBe(true)
+  logger('info', '公开页接口和资源已加载完成，准备重新加载以清除空表校验状态')
+  setAttemptPhase('第 1 页重新加载')
+  const publicForm = publishedConfigBody.data.form
+  const signatoryConfig = publicForm.ext_config?.signatory_list
+  const linkedList = linkedFormContract?.settings?.signatoryList
+  if (linkedList) {
+    expect(Number(signatoryConfig?.enabled ?? 2), '公开页名单开关应与后台发布状态相同').toBe(linkedList.enabled)
+    if (linkedList.enabled === 1) expect(signatoryConfig?.item_keys, '公开配置应保留所选联署字段').toEqual(linkedList.item_keys)
+  }
+  const listEnabled = Number(signatoryConfig?.enabled) === 1
+  const [listResponse] = await Promise.all([
+    listEnabled ? page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return url.origin === publicOrigin && response.request().method() === 'GET'
+        && url.pathname.endsWith(`/f/form/${configuredFormId}/signatory-list`)
+    }, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) }) : null,
+    page.reload({ waitUntil: 'domcontentloaded' }),
+  ])
+  await assertCurrentPage(page, 1, PAGE_FIELD_KEYS[0], pageLabels[0], pageCounts[0], logger)
+  const listPanel = page.locator('[data-signatory-list]')
+  if (listEnabled) {
+    await expect(listPanel, '开启联署名单后公开填写页应显示名单').toBeVisible()
+    const list = await listResponse.json()
+    expect(listResponse.ok() && Number(list.code) === 0, '公开名单读取应成功').toBe(true)
+    expect(list.data?.item_keys, '公开名单只返回后台选定的字段').toEqual(signatoryConfig.item_keys)
+  } else {
+    await expect(listPanel, '关闭联署名单后公开填写页应隐藏名单').toHaveCount(0)
+  }
+
+  setAttemptPhase('第 1 页填写')
+  const username = await assertField(page, FIELD_KEYS.username, '姓名')
+  await selectOption(page, username.locator('[role="combobox"]'), data.nameTitle, '姓名-称谓', logger)
+  await fillAndAssert(username.locator('input').first(), data.username, '姓名')
+  const mobile = await assertField(page, FIELD_KEYS.mobile, '手机号')
+  if (activity) {
+    data.areaCode = (await mobile.getByRole('combobox').innerText()).trim()
+    flowExpect(['+852', '+86'], '报名手机号应使用支持的默认区号').toContain(data.areaCode)
+    if (data.areaCode === '+852') data.mobile = `9${data.mobile.slice(-7)}`
+  }
+  await expect(mobile.getByRole('combobox'), '手机号区号应与提交数据一致').toContainText(data.areaCode ?? '+86')
+  await fillAndAssert(mobile.locator('input').first(), data.invalidMobile, '手机号非法边界值')
+  const email = await assertField(page, FIELD_KEYS.email, '邮箱')
+  await fillAndAssert(email.locator('input').first(), data.email, '邮箱')
+  const idCard = await assertField(page, FIELD_KEYS.idCard, '身份证件')
+  await expect(idCard.getByRole('combobox'), '证件类型应为身份证').toContainText(/身份证|身份證|identity|ID Card/i)
+  await fillAndAssert(idCard.locator('input').first(), data.idCard, '身份证件')
+  const landline = await assertField(page, FIELD_KEYS.landlinePhone, '固定电话')
+  await fillAndAssert(landline.locator('input').first(), data.landlinePhone, '固定电话')
+  const address = await assertField(page, FIELD_KEYS.address, '地址')
+  const addressSelects = address.locator('[role="combobox"]')
+  data.province = await selectOption(page, addressSelects.nth(0), ADDRESS_OPTION_ALIASES.province, '地址-省份', logger)
+  data.city = await selectOption(page, addressSelects.nth(1), ADDRESS_OPTION_ALIASES.city, '地址-城市', logger)
+  data.district = await selectOption(page, addressSelects.nth(2), ADDRESS_OPTION_ALIASES.district, '地址-区县', logger)
+  await fillAndAssert(address.locator('input').first(), data.street, '详细地址')
+  const birthday = await assertField(page, FIELD_KEYS.birthday, '生日')
+  const birthdaySelects = birthday.locator('[role="combobox"]')
+  await selectOption(page, birthdaySelects.nth(0), data.birthday.year, '生日-年份', logger)
+  await selectOption(page, birthdaySelects.nth(1), data.birthday.month, '生日-月份', logger)
+  await selectOption(page, birthdaySelects.nth(2), data.birthday.day, '生日-日期', logger)
+
+  if (FIELD_KEYS.gender) {
+    const gender = await assertField(page, FIELD_KEYS.gender, '性别')
+    const female = publishedConfigBody.data.items.find(item => item.item_key === FIELD_KEYS.gender)
+      .option.choices.find(choice => choice.value === 'female')
+    await selectOption(page, gender.locator('[role="combobox"]'), female.name, '性别', logger)
+  }
+  setAttemptPhase('第 1 页服务端校验')
+  await assertRuleValidationBlocked(page, publicOrigin, {
+    currentPage: 1,
+    key: FIELD_KEYS.mobile,
+    label: '手机号',
+    formId: configuredFormId,
+    pageFieldKeys: PAGE_FIELD_KEYS,
+    logger,
+  })
+  await replaceWithUserInputAndBlur(mobile.locator('input').first(), data.mobile, '手机号合法恢复值')
+  await assertEmailFormatBoundary(email.locator('input').first(), data.invalidEmail, data.email)
+  logger('success', '邮箱格式边界已通过原生 email 控件验证，并已恢复合法值')
+  logger('info', '第 1 页联系人题目填写及逐项断言执行完成', {
+    nameTitle: data.nameTitle,
+    username: data.username,
+    mobile: data.mobile,
+    email: data.email,
+    address: `${data.province}/${data.city}/${data.district}/${data.street}`,
+    birthday: `${data.birthday.year}-${data.birthday.month}-${data.birthday.day}`,
+  })
+  setAttemptPhase('第 1 页翻页')
+  if (linkedFormContract?.checkPageValidation && attempt === 1) {
+    const staleResponse = await assertStalePageValidation(page, publicOrigin, configuredFormId,
+      username.locator('input').first(), FIELD_KEYS.input)
+    pageValidationChecks = { staleResponse }
+  }
+  await goToNextPage(page, publicOrigin, 1, logger, configuredFormId, PAGE_FIELD_KEYS)
+
+  setAttemptPhase('第 2 页填写')
+  await assertCurrentPage(page, 2, PAGE_FIELD_KEYS[1], pageLabels[1], pageCounts[1], logger)
+  const input = await assertField(page, FIELD_KEYS.input, '单行文本')
+  const singleLineInput = input.locator('input').first()
+  await singleLineInput.fill(data.singleLineTooLong)
+  const overLimitSingleLineValue = await singleLineInput.inputValue()
+  expect(overLimitSingleLineValue.length, '单行文本控件不应把 21 字边界值扩展为更长内容').toBeLessThanOrEqual(21)
+  if (overLimitSingleLineValue.length <= 20) {
+    expect(overLimitSingleLineValue, '单行文本控件截断后应精确保留 20 字边界值').toBe(data.singleLine)
+    logger('success', '单行文本第 21 字已被控件按 max=20 截断')
+  }
+  const textarea = await assertField(page, FIELD_KEYS.textarea, '多行文本')
+  await fillAndAssert(textarea.locator('textarea').first(), data.multiLine, '多行文本')
+  const radio = await assertField(page, FIELD_KEYS.radio, '单项选择')
+  const radioControls = radio.locator('.fb-ui-radio-group-item')
+  await expect(radioControls, '单项选择应显示 3 个选项控件').toHaveCount(3)
+  await assertRadioChoiceImages(radio, publishedContract.optionValues.radio)
+  const customizedRadio = await radioOptionControl(radio, publishedContract.optionValues.radio['其他'], '单项选择“其他”')
+  await clickRadioOption(customizedRadio, '单项选择“其他”')
+  await expect(customizedRadio, '单项选择“其他”应进入选中状态').toHaveAttribute('data-state', 'checked')
+  const customizedRadioInput = radio.locator('input[type="text"]:visible')
+  await expect(customizedRadioInput, '选择“其他”后应显示一个自定义文本输入框').toHaveCount(1)
+  await fillAndAssert(customizedRadioInput, '其他边界选项', '单项选择-其他')
+  const radioChoice = await radioOptionControl(radio, publishedContract.optionValues.radio[data.radio], `单项选择“${data.radio}”`)
+  await clickRadioOption(radioChoice, `单项选择“${data.radio}”`)
+  await expect(radioChoice, '单项选择应选中“选项1”').toHaveAttribute('data-state', 'checked')
+  await expect(customizedRadio, '切回普通选项后“其他”应取消选中').toHaveAttribute('data-state', 'unchecked')
+  const checkbox = await assertField(page, FIELD_KEYS.checkbox, '多项选择')
+  const checkboxControls = checkbox.locator('.fb-ui-checkbox-root')
+  await expect(checkboxControls, '多项选择应显示 3 个选项控件').toHaveCount(3)
+  await clickWhenReady(checkboxControls.nth(0))
+  await expect(checkboxControls.nth(0), '多项选择应先只选 1 项以覆盖最小值下界').toHaveAttribute('data-state', 'checked')
+  const select = await assertField(page, FIELD_KEYS.select, '下拉选择')
+  await selectOption(page, select.locator('[role="combobox"]'), data.select, '下拉选择', logger)
+  const number = await assertField(page, FIELD_KEYS.number, '数字')
+  const numberInput = number.locator('input').first()
+  await fillAndAssert(numberInput, data.numberTooLarge, '数字上边界越界值')
+  const date = await assertField(page, FIELD_KEYS.date, '日期')
+  const dateTrigger = date.locator('button').first()
+  const datePlaceholder = (await dateTrigger.innerText()).trim()
+  await clickWhenReady(dateTrigger)
+  const dateOverlay = page.locator('[data-fb-date-overlay]')
+  await expect(dateOverlay, '日期题应打开日期面板').toBeVisible()
+  await expect(dateOverlay.locator('button[disabled]'), '日期面板应禁用范围外日期').not.toHaveCount(0)
+  await expect(dateOverlay.locator('button:not([disabled])'), '日期面板应保留范围内可选日期').not.toHaveCount(0)
+  await clickWhenReady(dateOverlay.locator('button.fb-ring-1:not([disabled])'))
+  await expect.poll(async () => (await dateTrigger.innerText()).trim(), {
+    message: '日期题选择日期后应更新回显',
+  }).not.toBe(datePlaceholder)
+  data.selectedDate = (await dateTrigger.innerText()).trim()
+  const time = await assertField(page, FIELD_KEYS.time, '时间')
+  const timeTrigger = time.locator('button').first()
+  const timePlaceholder = (await timeTrigger.innerText()).trim()
+  await clickWhenReady(timeTrigger)
+  const timePanel = page.locator('.fb-timepicker-container:visible')
+  await expect(timePanel, '时间题应打开时间面板').toBeVisible()
+  const timeActions = timePanel.locator('button.fb-h-7.fb-min-w-14')
+  await expect(timeActions, '时间面板应显示设为当前时间和确认两个操作').toHaveCount(2)
+  await clickWhenReady(timeActions.nth(0))
+  await clickWhenReady(timeActions.nth(1))
+  await expect(timePanel, '确认时间后时间面板应关闭').toBeHidden()
+  await expect.poll(async () => (await timeTrigger.innerText()).trim(), {
+    message: '时间题选择时间后应更新回显',
+  }).not.toBe(timePlaceholder)
+  data.selectedTime = (await timeTrigger.innerText()).trim()
+  const imageUpload = await assertField(page, FIELD_KEYS.imageUpload, '图片上传')
+  await uploadAndAssert(imageUpload, fixtures.imagePath, '图片上传')
+  const fileUpload = await assertField(page, FIELD_KEYS.fileUpload, '文件上传')
+  await uploadAndAssert(fileUpload, fixtures.filePath, '文件上传')
+
+  setAttemptPhase('第 2 页规则校验')
+  if (overLimitSingleLineValue.length > 20) {
+    await assertRuleValidationBlocked(page, publicOrigin, {
+      currentPage: 2,
+      key: FIELD_KEYS.input,
+      label: '单行文本 21 字边界',
+      formId: configuredFormId,
+      pageFieldKeys: PAGE_FIELD_KEYS,
+      logger,
+    })
+    await replaceWithUserInputAndBlur(singleLineInput, data.singleLine, '单行文本 20 字合法上边界')
+  }
+  await assertRuleValidationBlocked(page, publicOrigin, {
+    currentPage: 2,
+    key: FIELD_KEYS.checkbox,
+    label: '多项选择仅 1 项',
+    formId: configuredFormId,
+    pageFieldKeys: PAGE_FIELD_KEYS,
+    logger,
+  })
+  await clickWhenReady(checkboxControls.nth(1))
+  await expect(checkbox.locator('.fb-ui-checkbox-root[data-state="checked"]'), '多项选择选 2 项应达到合法最小边界').toHaveCount(2)
+  await clickWhenReady(checkboxControls.nth(2))
+  await expect(checkbox.locator('.fb-ui-checkbox-root[data-state="checked"]'), '多项选择选满 3 项应达到合法最大边界').toHaveCount(3)
+  const choiceSupplements = enhancements
+    ? await fillChoiceSupplements(page, enhancements, { prefix: `公开补充${data.runId}` }) : {}
+
+  await assertRuleValidationBlocked(page, publicOrigin, {
+    currentPage: 2,
+    key: FIELD_KEYS.number,
+    label: '数字 100.01 越过上边界',
+    formId: configuredFormId,
+    pageFieldKeys: PAGE_FIELD_KEYS,
+    logger,
+  })
+  await replaceWithUserInputAndBlur(numberInput, data.number, '数字 100.00 合法上边界')
+  logger('info', '第 2 页通用题目填写及逐项断言执行完成', {
+    radio: data.radio,
+    checkbox: data.checkbox,
+    select: data.select,
+    number: data.number,
+    date: data.selectedDate,
+    time: data.selectedTime,
+    imageFixture: fixtures.imagePath,
+    fileFixture: fixtures.filePath,
+  })
+  setAttemptPhase('第 2 页翻页')
+  await goToNextPage(page, publicOrigin, 2, logger, configuredFormId, PAGE_FIELD_KEYS)
+
+  setAttemptPhase('跨页答案保持')
+  await assertCurrentPage(page, 3, PAGE_FIELD_KEYS[2], pageLabels[2], pageCounts[2], logger)
+  await goToPreviousPage(page, 3, logger, PAGE_FIELD_KEYS)
+  await assertCurrentPage(page, 2, PAGE_FIELD_KEYS[1], pageLabels[1], pageCounts[1], logger)
+  await expect(fieldCard(page, FIELD_KEYS.input).locator('input').first(), '跨页返回后单行文本 20 字边界答案不应丢失')
+    .toHaveValue(data.singleLine)
+  await expect(fieldCard(page, FIELD_KEYS.textarea).locator('textarea').first(), '跨页返回后多行文本答案不应丢失')
+    .toHaveValue(data.multiLine)
+  await expect(fieldCard(page, FIELD_KEYS.number).locator('input').first(), '跨页返回后数字上边界答案不应丢失')
+    .toHaveValue(data.number)
+  await expect(fieldCard(page, FIELD_KEYS.checkbox).locator('.fb-ui-checkbox-root[data-state="checked"]'), '跨页返回后多选最大边界答案不应丢失')
+    .toHaveCount(3)
+  await expect(fieldCard(page, FIELD_KEYS.imageUpload).locator('.fb-runtime-upload-image-preview img'), '跨页返回后图片上传结果不应丢失')
+    .toHaveAttribute('alt', fixtures.imagePath.split(/[\\/]/).pop())
+  await expect(fieldCard(page, FIELD_KEYS.fileUpload), '跨页返回后文件上传结果不应丢失')
+    .toContainText(fixtures.filePath.split(/[\\/]/).pop())
+  logger('success', '上一页/下一页往返后，文本、选择、数字和上传答案均保持')
+  await goToNextPage(page, publicOrigin, 2, logger, configuredFormId, PAGE_FIELD_KEYS)
+  await assertCurrentPage(page, 3, PAGE_FIELD_KEYS[2], pageLabels[2], pageCounts[2], logger)
+  setAttemptPhase('第 3 页空表校验')
+  await assertClientValidationBlocked(page, {
+    currentPage: 3,
+    expectedFields: [
+      { key: FIELD_KEYS.cascader, label: '级联选择' },
+      { key: FIELD_KEYS.signature, label: '手写签名' },
+      { key: FIELD_KEYS.matrix, label: '矩阵题' },
+      { key: FIELD_KEYS.matrixChoice, label: '矩阵选择' },
+      { key: FIELD_KEYS.ranking, label: '排序题' },
+      { key: FIELD_KEYS.rating, label: '评分题' },
+      { key: FIELD_KEYS.nps, label: 'NPS' },
+      ...(FIELD_KEYS.payment ? [{ key: FIELD_KEYS.payment, label: '付款档位' }] : []),
+    ],
+    getMutationCount: getSubmissionCount,
+    mutationLabel: '最终提交',
+    pageFieldKeys: PAGE_FIELD_KEYS,
+    action: () => clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button')),
+    logger,
+  })
+  await expect(fieldCard(page, FIELD_KEYS.fieldGroup).locator('.fb-runtime-field-error'), '空题组实例应逐项拦截所有必填字段')
+    .toHaveCount(FIELD_KEYS.groupInput ? 1 : activity ? 3 : 2)
+  setAttemptPhase('第 3 页填写')
+  const cascader = await assertField(page, FIELD_KEYS.cascader, '级联选择')
+  const cascaderTrigger = cascader.locator('.fb-runtime-cascader-trigger')
+  await selectCascaderPath(page, cascaderTrigger, data.cascader, logger)
+  const signature = await assertField(page, FIELD_KEYS.signature, '手写签名')
+  await drawSignature(page, signature, logger)
+  const fieldGroup = await assertField(page, FIELD_KEYS.fieldGroup, '题组')
+  const groupInstances = fieldGroup.locator('.fb-runtime-field-group-instance')
+  await expect(groupInstances, '题组应默认显示一个信息实例').toHaveCount(1)
+  const groupContent = groupInstances.first().locator('.fb-runtime-field-group-instance-content')
+  await expect(groupContent, '题组实例内容应可见').toBeVisible()
+  const groupInputs = groupContent.locator('input')
+  if (FIELD_KEYS.groupInput) {
+    await expect(groupInputs, '本人报名题组应只有一个输入框').toHaveCount(1)
+    await fillAndAssert(groupInputs.first(), data.groupInput, '题组-单行文本')
+  } else {
+    await expect(groupInputs, '题组实例应包含姓名、手机号和邮箱三个输入控件').toHaveCount(3)
+    await fillAndAssert(groupInputs.nth(0), data.groupUsername, '题组-姓名')
+    if (activity) {
+      data.groupAreaCode = (await groupContent.getByRole('combobox').innerText()).trim()
+      flowExpect(['+852', '+86'], '题组手机号应使用支持的默认区号').toContain(data.groupAreaCode)
+      if (data.groupAreaCode === '+852') data.groupMobile = `6${data.groupMobile.slice(-7)}`
+    }
+    await expect(groupContent.getByRole('combobox'), '题组手机号区号应与提交数据一致').toContainText(data.groupAreaCode ?? '+86')
+    await fillAndAssert(groupInputs.nth(1), data.groupMobile, '题组-手机号')
+    await fillAndAssert(groupInputs.nth(2), data.groupEmail, '题组-邮箱')
+  }
+  await assertField(page, FIELD_KEYS.description, '描述说明')
+  await assertField(page, FIELD_KEYS.divider, '分割线')
+  const matrix = await assertField(page, FIELD_KEYS.matrix, '矩阵题')
+  const matrixInputs = matrix.locator('tbody input[type="text"]')
+  await expect(matrixInputs, '矩阵题应有 3×3 共 9 个输入格').toHaveCount(9)
+  for (let row = 0; row < 3; row += 1) {
+    for (let column = 0; column < 3; column += 1) {
+      const value = data.matrix[row][column]
+      const cell = matrixInputs.nth(row * 3 + column)
+      await cell.fill(value)
+      await expect(cell, `矩阵题“题目${row + 1}/项目${column + 1}”应回显匹配答案`).toHaveValue(value)
+    }
+  }
+  const matrixChoice = await assertField(page, FIELD_KEYS.matrixChoice, '矩阵选择')
+  const matrixRadios = matrixChoice.getByRole('radio')
+  await expect(matrixRadios, '矩阵选择应有 3×3 共 9 个选项').toHaveCount(9)
+  for (const index of data.matrixChoiceIndexes) {
+    await clickWhenReady(matrixRadios.nth(index))
+    await expect(matrixRadios.nth(index), `矩阵选择第 ${Math.floor(index / 3) + 1} 行应选中目标列`).toBeChecked()
+  }
+  const ranking = await assertField(page, FIELD_KEYS.ranking, '排序题')
+  await rankOptions(ranking, data.ranking)
+  const rankedLabels = await ranking.locator('.fb-runtime-ranking-ranked-list .fb-runtime-ranking-label').allTextContents()
+  expect(rankedLabels.map((value) => value.trim()), '排序题顺序应与测试数据完全匹配').toEqual(data.ranking)
+  const rating = await assertField(page, FIELD_KEYS.rating, '评分题')
+  const ratingButtons = rating.locator('button.rating-item')
+  await expect(ratingButtons, '评分题应显示 5 个评分按钮').toHaveCount(5)
+  await clickWhenReady(ratingButtons.first())
+  await expect(ratingButtons.first().locator('.rating-icon--accent'), '评分题应支持选择 1 分下边界').toBeVisible()
+  await clickWhenReady(ratingButtons.nth(data.rating - 1))
+  await expect(ratingButtons.nth(data.rating - 1).locator('.rating-icon--accent'), '评分题应选择 5 分').toBeVisible()
+  const nps = await assertField(page, FIELD_KEYS.nps, 'NPS')
+  const npsButtons = nps.locator('button.nps-scale__score-btn')
+  await expect(npsButtons, 'NPS 应显示 1 到 10 共 10 个分值').toHaveCount(10)
+  const npsMinimumButton = npsButtons.filter({ hasText: /^1$/ })
+  await clickWhenReady(npsMinimumButton)
+  await expect(npsMinimumButton, 'NPS 应支持选择 1 分下边界').toHaveClass(/fb-text-white/)
+  const npsButton = nps.locator('button.nps-scale__score-btn').filter({ hasText: new RegExp(`^${data.nps}$`) })
+  await clickWhenReady(npsButton)
+  await expect(npsButton, 'NPS 应支持选择 10 分上边界').toHaveClass(/fb-text-white/)
+  await expect(npsMinimumButton, '选择 NPS 10 分后，1 分应取消选中').not.toHaveClass(/fb-text-white/)
+  logger('info', '第 3 页高级题目和题组填写及逐项断言执行完成', {
+    cascader: data.cascader,
+    ...(FIELD_KEYS.groupInput ? { groupInput: data.groupInput } : {
+      groupUsername: data.groupUsername, groupMobile: data.groupMobile, groupEmail: data.groupEmail,
+    }),
+    matrixCells: 9,
+    matrixChoice: ['题目1/选项1', '题目2/选项2', '题目3/选项3'],
+    ranking: data.ranking,
+    rating: data.rating,
+    nps: data.nps,
+  })
+
+  setAttemptPhase('最终提交')
+  if (linkedFormContract?.checkPageValidation && attempt === 1) {
+    await clickWhenReady(fieldGroup.locator('.fb-field-group-add-btn'))
+    await flowExpect(groupInstances, '添加后应出现第二个题组').toHaveCount(2)
+    const requestsBefore = getSubmissionCount()
+    await clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button'))
+    const secondGroup = groupInstances.nth(1)
+    const secondName = secondGroup.locator('.fb-runtime-field-group-instance-content > [data-field-key]').first()
+    await flowExpect(secondName.locator('.fb-runtime-field-error'), '第二个题组的首个必填子题应显示错误').toBeVisible()
+    await flowExpect(secondName, '页面应定位到第二个题组的首个错误字段').toBeInViewport()
+    await expect(groupInstances.first().locator('.fb-runtime-field-error'), '第一个题组应保持合法').toHaveCount(0)
+    flowExpect(getSubmissionCount(), '重复题组必填校验不得创建答卷').toBe(requestsBefore)
+    await clickWhenReady(secondGroup.locator('.fb-runtime-field-group-instance-remove'))
+    await flowExpect(groupInstances, '移除空的第二个题组后恢复原答卷').toHaveCount(1)
+    pageValidationChecks.secondGroup = { invalidField: FIELD_KEYS.groupInput || FIELD_KEYS.groupUsername,
+      remainingInstances: await groupInstances.count(), newSubmissions: getSubmissionCount() - requestsBefore }
+  }
+  return { pageValidationChecks, choiceSupplements }
+}
+
 export async function run({
   scriptId = SCRIPT_ID,
   scriptName = scriptId,
@@ -1698,14 +2098,17 @@ export async function run({
       const setAttemptPhase = name => networkObserver.setPhase(`第 ${attempt} 次公开填写 · ${name}`)
       logger('info', isQuotaAttempt ? '开始第二次完整填写，预期触发数量上限拦截' : '开始首次完整填写，预期提交成功', { attempt })
       setAttemptPhase('公开表单加载')
-      const publishedConfigResponsePromise = page.waitForResponse((response) => {
-        const url = new URL(response.url())
-        return url.origin === publicOrigin
-          && url.pathname.endsWith(`/f/form/${configuredFormId}`)
-          && response.request().method() === 'GET'
-      }, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-      await page.goto(formUrl, { waitUntil: 'domcontentloaded' })
-      const publishedConfigResponse = await publishedConfigResponsePromise
+      // Observe both promises immediately so a slow page load cannot leave a rejected response wait unhandled.
+      const loadTimeout = scaleTimeout(NAVIGATION_TIMEOUT_MS)
+      const [publishedConfigResponse] = await Promise.all([
+        page.waitForResponse(response => {
+          const url = new URL(response.url())
+          return url.origin === publicOrigin
+            && url.pathname.endsWith(`/f/form/${configuredFormId}`)
+            && response.request().method() === 'GET'
+        }, { timeout: loadTimeout }),
+        page.goto(formUrl, { waitUntil: 'domcontentloaded', timeout: loadTimeout }),
+      ])
       expect(
         publishedConfigResponse.ok(),
         `公开表单配置接口应返回成功 HTTP 状态，实际 ${publishedConfigResponse.status()}`,
@@ -1724,7 +2127,6 @@ export async function run({
       const FIELD_KEYS = publishedContract.fieldKeys
       const enhancements = linkedFormContract?.settings?.enhancements
       const beforeStock = enhancements ? choiceStock(publishedConfigBody) : null
-      const PAGE_FIELD_KEYS = publishedContract.pageFieldKeys
       const EXPECTED_FORM_TITLE = publishedContract.title
       await expect(page, '公开表单应保持在所选环境对应域名').toHaveURL(new RegExp(`^${publicOrigin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/`))
       expect(new URL(page.url()).searchParams.get('id'), '公开表单地址应保持为目标 form ID')
@@ -1746,347 +2148,15 @@ export async function run({
         dateRange: publishedContract.dateRange,
       })
 
-      setAttemptPhase('第 1 页空表校验')
-      await assertCurrentPage(page, 1, PAGE_FIELD_KEYS[0], PAGE_FIELD_LABELS[0], PAGE_CARD_COUNTS[0], logger)
-      await assertClientValidationBlocked(page, {
-        currentPage: 1,
-        expectedFields: PAGE_FIELD_KEYS[0].map((key, index) => ({ key, label: PAGE_FIELD_LABELS[0][index] })),
-        getMutationCount: () => pageValidationRequestCount,
-        pageFieldKeys: PAGE_FIELD_KEYS,
-        logger,
-      })
-      // Finish the old document's API bodies and images before intentionally
-      // replacing it. A quick reload can otherwise strand Chrome network events.
-      const initialNetworkComplete = await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger })
-      flowExpect(initialNetworkComplete, '空表校验后，公开页接口或资源必须加载完成后才能重新加载及继续提报').toBe(true)
-      logger('info', '公开页接口和资源已加载完成，准备重新加载以清除空表校验状态')
-      setAttemptPhase('第 1 页重新加载')
       const publicForm = publishedConfigBody.data.form
-      const signatoryConfig = publicForm.ext_config?.signatory_list
-      const linkedList = linkedFormContract?.settings?.signatoryList
-      if (linkedList) {
-        expect(Number(signatoryConfig?.enabled ?? 2), '公开页名单开关应与后台发布状态相同').toBe(linkedList.enabled)
-        if (linkedList.enabled === 1) expect(signatoryConfig?.item_keys, '公开配置应保留所选联署字段').toEqual(linkedList.item_keys)
-      }
-      const listEnabled = Number(signatoryConfig?.enabled) === 1
-      const [listResponse] = await Promise.all([
-        listEnabled ? page.waitForResponse(response => {
-          const url = new URL(response.url())
-          return url.origin === publicOrigin && response.request().method() === 'GET'
-            && url.pathname.endsWith(`/f/form/${configuredFormId}/signatory-list`)
-        }, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) }) : null,
-        page.reload({ waitUntil: 'domcontentloaded' }),
-      ])
-      await assertCurrentPage(page, 1, PAGE_FIELD_KEYS[0], PAGE_FIELD_LABELS[0], PAGE_CARD_COUNTS[0], logger)
-      const listPanel = page.locator('[data-signatory-list]')
-      if (listEnabled) {
-        await expect(listPanel, '开启联署名单后公开填写页应显示名单').toBeVisible()
-        const list = await listResponse.json()
-        expect(listResponse.ok() && Number(list.code) === 0, '公开名单读取应成功').toBe(true)
-        expect(list.data?.item_keys, '公开名单只返回后台选定的字段').toEqual(signatoryConfig.item_keys)
-      } else {
-        await expect(listPanel, '关闭联署名单后公开填写页应隐藏名单').toHaveCount(0)
-      }
-
-      setAttemptPhase('第 1 页填写')
-      const username = await assertField(page, FIELD_KEYS.username, '姓名')
-      await selectOption(page, username.locator('[role="combobox"]'), data.nameTitle, '姓名-称谓', logger)
-      await fillAndAssert(username.locator('input').first(), data.username, '姓名')
-      const mobile = await assertField(page, FIELD_KEYS.mobile, '手机号')
-      await expect(mobile.getByRole('combobox'), '手机号区号应为中国大陆 +86').toContainText('+86')
-      await fillAndAssert(mobile.locator('input').first(), data.invalidMobile, '手机号非法边界值')
-      const email = await assertField(page, FIELD_KEYS.email, '邮箱')
-      await fillAndAssert(email.locator('input').first(), data.email, '邮箱')
-      const idCard = await assertField(page, FIELD_KEYS.idCard, '身份证件')
-      await expect(idCard.getByRole('combobox'), '证件类型应为身份证').toContainText(/身份证|身份證/)
-      await fillAndAssert(idCard.locator('input').first(), data.idCard, '身份证件')
-      const landline = await assertField(page, FIELD_KEYS.landlinePhone, '固定电话')
-      await fillAndAssert(landline.locator('input').first(), data.landlinePhone, '固定电话')
-      const address = await assertField(page, FIELD_KEYS.address, '地址')
-      const addressSelects = address.locator('[role="combobox"]')
-      data.province = await selectOption(page, addressSelects.nth(0), ADDRESS_OPTION_ALIASES.province, '地址-省份', logger)
-      data.city = await selectOption(page, addressSelects.nth(1), ADDRESS_OPTION_ALIASES.city, '地址-城市', logger)
-      data.district = await selectOption(page, addressSelects.nth(2), ADDRESS_OPTION_ALIASES.district, '地址-区县', logger)
-      await fillAndAssert(address.locator('input').first(), data.street, '详细地址')
-      const birthday = await assertField(page, FIELD_KEYS.birthday, '生日')
-      const birthdaySelects = birthday.locator('[role="combobox"]')
-      await selectOption(page, birthdaySelects.nth(0), data.birthday.year, '生日-年份', logger)
-      await selectOption(page, birthdaySelects.nth(1), data.birthday.month, '生日-月份', logger)
-      await selectOption(page, birthdaySelects.nth(2), data.birthday.day, '生日-日期', logger)
-
-      setAttemptPhase('第 1 页服务端校验')
-      await assertRuleValidationBlocked(page, publicOrigin, {
-        currentPage: 1,
-        key: FIELD_KEYS.mobile,
-        label: '手机号',
-        formId: configuredFormId,
-        pageFieldKeys: PAGE_FIELD_KEYS,
-        logger,
+      const filled = await fillPublishedPages({
+        page, publicOrigin, apiBaseUrl, signal, logger, networkObserver, setAttemptPhase,
+        data, fixtures, publishedConfigBody, publishedContract, linkedFormContract, enhancements, attempt,
+        getValidationCount: () => pageValidationRequestCount,
+        getSubmissionCount: () => submissionRequestCount,
       })
-      await replaceWithUserInputAndBlur(mobile.locator('input').first(), data.mobile, '手机号合法恢复值')
-      await assertEmailFormatBoundary(email.locator('input').first(), data.invalidEmail, data.email)
-      logger('success', '邮箱格式边界已通过原生 email 控件验证，并已恢复合法值')
-      logger('info', '第 1 页联系人题目填写及逐项断言执行完成', {
-        nameTitle: data.nameTitle,
-        username: data.username,
-        mobile: data.mobile,
-        email: data.email,
-        address: `${data.province}/${data.city}/${data.district}/${data.street}`,
-        birthday: `${data.birthday.year}-${data.birthday.month}-${data.birthday.day}`,
-      })
-      setAttemptPhase('第 1 页翻页')
-      if (linkedFormContract?.checkPageValidation && attempt === 1) {
-        const staleResponse = await assertStalePageValidation(page, publicOrigin, configuredFormId,
-          username.locator('input').first(), FIELD_KEYS.input)
-        pageValidationChecks = { staleResponse }
-      }
-      await goToNextPage(page, publicOrigin, 1, logger, configuredFormId, PAGE_FIELD_KEYS)
-
-      setAttemptPhase('第 2 页填写')
-      await assertCurrentPage(page, 2, PAGE_FIELD_KEYS[1], PAGE_FIELD_LABELS[1], PAGE_CARD_COUNTS[1], logger)
-      const input = await assertField(page, FIELD_KEYS.input, '单行文本')
-      const singleLineInput = input.locator('input').first()
-      await singleLineInput.fill(data.singleLineTooLong)
-      const overLimitSingleLineValue = await singleLineInput.inputValue()
-      expect(overLimitSingleLineValue.length, '单行文本控件不应把 21 字边界值扩展为更长内容').toBeLessThanOrEqual(21)
-      if (overLimitSingleLineValue.length <= 20) {
-        expect(overLimitSingleLineValue, '单行文本控件截断后应精确保留 20 字边界值').toBe(data.singleLine)
-        logger('success', '单行文本第 21 字已被控件按 max=20 截断')
-      }
-      const textarea = await assertField(page, FIELD_KEYS.textarea, '多行文本')
-      await fillAndAssert(textarea.locator('textarea').first(), data.multiLine, '多行文本')
-      const radio = await assertField(page, FIELD_KEYS.radio, '单项选择')
-      const radioControls = radio.locator('.fb-ui-radio-group-item')
-      await expect(radioControls, '单项选择应显示 3 个选项控件').toHaveCount(3)
-      await assertRadioChoiceImages(radio, publishedContract.optionValues.radio)
-      const customizedRadio = await radioOptionControl(radio, publishedContract.optionValues.radio['其他'], '单项选择“其他”')
-      await clickRadioOption(customizedRadio, '单项选择“其他”')
-      await expect(customizedRadio, '单项选择“其他”应进入选中状态').toHaveAttribute('data-state', 'checked')
-      const customizedRadioInput = radio.locator('input[type="text"]:visible')
-      await expect(customizedRadioInput, '选择“其他”后应显示一个自定义文本输入框').toHaveCount(1)
-      await fillAndAssert(customizedRadioInput, '其他边界选项', '单项选择-其他')
-      const radioChoice = await radioOptionControl(radio, publishedContract.optionValues.radio[data.radio], `单项选择“${data.radio}”`)
-      await clickRadioOption(radioChoice, `单项选择“${data.radio}”`)
-      await expect(radioChoice, '单项选择应选中“选项1”').toHaveAttribute('data-state', 'checked')
-      await expect(customizedRadio, '切回普通选项后“其他”应取消选中').toHaveAttribute('data-state', 'unchecked')
-      const checkbox = await assertField(page, FIELD_KEYS.checkbox, '多项选择')
-      const checkboxControls = checkbox.locator('.fb-ui-checkbox-root')
-      await expect(checkboxControls, '多项选择应显示 3 个选项控件').toHaveCount(3)
-      await clickWhenReady(checkboxControls.nth(0))
-      await expect(checkboxControls.nth(0), '多项选择应先只选 1 项以覆盖最小值下界').toHaveAttribute('data-state', 'checked')
-      const select = await assertField(page, FIELD_KEYS.select, '下拉选择')
-      await selectOption(page, select.locator('[role="combobox"]'), data.select, '下拉选择', logger)
-      const number = await assertField(page, FIELD_KEYS.number, '数字')
-      const numberInput = number.locator('input').first()
-      await fillAndAssert(numberInput, data.numberTooLarge, '数字上边界越界值')
-      const date = await assertField(page, FIELD_KEYS.date, '日期')
-      const dateTrigger = date.locator('button').first()
-      const datePlaceholder = (await dateTrigger.innerText()).trim()
-      await clickWhenReady(dateTrigger)
-      const dateOverlay = page.locator('[data-fb-date-overlay]')
-      await expect(dateOverlay, '日期题应打开日期面板').toBeVisible()
-      await expect(dateOverlay.locator('button[disabled]'), '日期面板应禁用范围外日期').not.toHaveCount(0)
-      await expect(dateOverlay.locator('button:not([disabled])'), '日期面板应保留范围内可选日期').not.toHaveCount(0)
-      await clickWhenReady(dateOverlay.locator('button.fb-ring-1:not([disabled])'))
-      await expect.poll(async () => (await dateTrigger.innerText()).trim(), {
-        message: '日期题选择日期后应更新回显',
-      }).not.toBe(datePlaceholder)
-      data.selectedDate = (await dateTrigger.innerText()).trim()
-      const time = await assertField(page, FIELD_KEYS.time, '时间')
-      const timeTrigger = time.locator('button').first()
-      const timePlaceholder = (await timeTrigger.innerText()).trim()
-      await clickWhenReady(timeTrigger)
-      const timePanel = page.locator('.fb-timepicker-container:visible')
-      await expect(timePanel, '时间题应打开时间面板').toBeVisible()
-      const timeActions = timePanel.locator('button.fb-h-7.fb-min-w-14')
-      await expect(timeActions, '时间面板应显示设为当前时间和确认两个操作').toHaveCount(2)
-      await clickWhenReady(timeActions.nth(0))
-      await clickWhenReady(timeActions.nth(1))
-      await expect(timePanel, '确认时间后时间面板应关闭').toBeHidden()
-      await expect.poll(async () => (await timeTrigger.innerText()).trim(), {
-        message: '时间题选择时间后应更新回显',
-      }).not.toBe(timePlaceholder)
-      data.selectedTime = (await timeTrigger.innerText()).trim()
-      const imageUpload = await assertField(page, FIELD_KEYS.imageUpload, '图片上传')
-      await uploadAndAssert(imageUpload, fixtures.imagePath, '图片上传')
-      const fileUpload = await assertField(page, FIELD_KEYS.fileUpload, '文件上传')
-      await uploadAndAssert(fileUpload, fixtures.filePath, '文件上传')
-
-      setAttemptPhase('第 2 页规则校验')
-      if (overLimitSingleLineValue.length > 20) {
-        await assertRuleValidationBlocked(page, publicOrigin, {
-          currentPage: 2,
-          key: FIELD_KEYS.input,
-          label: '单行文本 21 字边界',
-          formId: configuredFormId,
-          pageFieldKeys: PAGE_FIELD_KEYS,
-          logger,
-        })
-        await replaceWithUserInputAndBlur(singleLineInput, data.singleLine, '单行文本 20 字合法上边界')
-      }
-      await assertRuleValidationBlocked(page, publicOrigin, {
-        currentPage: 2,
-        key: FIELD_KEYS.checkbox,
-        label: '多项选择仅 1 项',
-        formId: configuredFormId,
-        pageFieldKeys: PAGE_FIELD_KEYS,
-        logger,
-      })
-      await clickWhenReady(checkboxControls.nth(1))
-      await expect(checkbox.locator('.fb-ui-checkbox-root[data-state="checked"]'), '多项选择选 2 项应达到合法最小边界').toHaveCount(2)
-      await clickWhenReady(checkboxControls.nth(2))
-      await expect(checkbox.locator('.fb-ui-checkbox-root[data-state="checked"]'), '多项选择选满 3 项应达到合法最大边界').toHaveCount(3)
-      const choiceSupplements = enhancements
-        ? await fillChoiceSupplements(page, enhancements, { prefix: `公开补充${data.runId}` }) : {}
-
-      await assertRuleValidationBlocked(page, publicOrigin, {
-        currentPage: 2,
-        key: FIELD_KEYS.number,
-        label: '数字 100.01 越过上边界',
-        formId: configuredFormId,
-        pageFieldKeys: PAGE_FIELD_KEYS,
-        logger,
-      })
-      await replaceWithUserInputAndBlur(numberInput, data.number, '数字 100.00 合法上边界')
-      logger('info', '第 2 页通用题目填写及逐项断言执行完成', {
-        radio: data.radio,
-        checkbox: data.checkbox,
-        select: data.select,
-        number: data.number,
-        date: data.selectedDate,
-        time: data.selectedTime,
-        imageFixture: fixtures.imagePath,
-        fileFixture: fixtures.filePath,
-      })
-      setAttemptPhase('第 2 页翻页')
-      await goToNextPage(page, publicOrigin, 2, logger, configuredFormId, PAGE_FIELD_KEYS)
-
-      setAttemptPhase('跨页答案保持')
-      await assertCurrentPage(page, 3, PAGE_FIELD_KEYS[2], PAGE_FIELD_LABELS[2], PAGE_CARD_COUNTS[2], logger)
-      await goToPreviousPage(page, 3, logger, PAGE_FIELD_KEYS)
-      await assertCurrentPage(page, 2, PAGE_FIELD_KEYS[1], PAGE_FIELD_LABELS[1], PAGE_CARD_COUNTS[1], logger)
-      await expect(fieldCard(page, FIELD_KEYS.input).locator('input').first(), '跨页返回后单行文本 20 字边界答案不应丢失')
-        .toHaveValue(data.singleLine)
-      await expect(fieldCard(page, FIELD_KEYS.textarea).locator('textarea').first(), '跨页返回后多行文本答案不应丢失')
-        .toHaveValue(data.multiLine)
-      await expect(fieldCard(page, FIELD_KEYS.number).locator('input').first(), '跨页返回后数字上边界答案不应丢失')
-        .toHaveValue(data.number)
-      await expect(fieldCard(page, FIELD_KEYS.checkbox).locator('.fb-ui-checkbox-root[data-state="checked"]'), '跨页返回后多选最大边界答案不应丢失')
-        .toHaveCount(3)
-      await expect(fieldCard(page, FIELD_KEYS.imageUpload).locator('.fb-runtime-upload-image-preview img'), '跨页返回后图片上传结果不应丢失')
-        .toHaveAttribute('alt', fixtures.imagePath.split(/[\\/]/).pop())
-      await expect(fieldCard(page, FIELD_KEYS.fileUpload), '跨页返回后文件上传结果不应丢失')
-        .toContainText(fixtures.filePath.split(/[\\/]/).pop())
-      logger('success', '上一页/下一页往返后，文本、选择、数字和上传答案均保持')
-      await goToNextPage(page, publicOrigin, 2, logger, configuredFormId, PAGE_FIELD_KEYS)
-      await assertCurrentPage(page, 3, PAGE_FIELD_KEYS[2], PAGE_FIELD_LABELS[2], PAGE_CARD_COUNTS[2], logger)
-      setAttemptPhase('第 3 页空表校验')
-      await assertClientValidationBlocked(page, {
-        currentPage: 3,
-        expectedFields: [
-          { key: FIELD_KEYS.cascader, label: '级联选择' },
-          { key: FIELD_KEYS.signature, label: '手写签名' },
-          { key: FIELD_KEYS.matrix, label: '矩阵题' },
-          { key: FIELD_KEYS.matrixChoice, label: '矩阵选择' },
-          { key: FIELD_KEYS.ranking, label: '排序题' },
-          { key: FIELD_KEYS.rating, label: '评分题' },
-          { key: FIELD_KEYS.nps, label: 'NPS' },
-        ],
-        getMutationCount: () => submissionRequestCount,
-        mutationLabel: '最终提交',
-        pageFieldKeys: PAGE_FIELD_KEYS,
-        action: () => clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button')),
-        logger,
-      })
-      await expect(fieldCard(page, FIELD_KEYS.fieldGroup).locator('.fb-runtime-field-error'), '空题组实例应只拦截必填的姓名和手机号，邮箱保持可选')
-        .toHaveCount(2)
-      setAttemptPhase('第 3 页填写')
-      const cascader = await assertField(page, FIELD_KEYS.cascader, '级联选择')
-      const cascaderTrigger = cascader.locator('.fb-runtime-cascader-trigger')
-      await selectCascaderPath(page, cascaderTrigger, data.cascader, logger)
-      const signature = await assertField(page, FIELD_KEYS.signature, '手写签名')
-      await drawSignature(page, signature, logger)
-      const fieldGroup = await assertField(page, FIELD_KEYS.fieldGroup, '题组')
-      const groupInstances = fieldGroup.locator('.fb-runtime-field-group-instance')
-      await expect(groupInstances, '题组应默认显示一个信息实例').toHaveCount(1)
-      const groupContent = groupInstances.first().locator('.fb-runtime-field-group-instance-content')
-      await expect(groupContent, '题组实例内容应可见').toBeVisible()
-      const groupInputs = groupContent.locator('input')
-      await expect(groupInputs, '题组实例应包含姓名、手机号和邮箱三个输入控件').toHaveCount(3)
-      await fillAndAssert(groupInputs.nth(0), data.groupUsername, '题组-姓名')
-      await expect(groupContent.getByRole('combobox'), '题组手机号区号应为中国大陆 +86').toContainText('+86')
-      await fillAndAssert(groupInputs.nth(1), data.groupMobile, '题组-手机号')
-      await fillAndAssert(groupInputs.nth(2), data.groupEmail, '题组-邮箱')
-      await assertField(page, FIELD_KEYS.description, '描述说明')
-      await assertField(page, FIELD_KEYS.divider, '分割线')
-      const matrix = await assertField(page, FIELD_KEYS.matrix, '矩阵题')
-      const matrixInputs = matrix.locator('tbody input[type="text"]')
-      await expect(matrixInputs, '矩阵题应有 3×3 共 9 个输入格').toHaveCount(9)
-      for (let row = 0; row < 3; row += 1) {
-        for (let column = 0; column < 3; column += 1) {
-          const value = data.matrix[row][column]
-          const cell = matrixInputs.nth(row * 3 + column)
-          await cell.fill(value)
-          await expect(cell, `矩阵题“题目${row + 1}/项目${column + 1}”应回显匹配答案`).toHaveValue(value)
-        }
-      }
-      const matrixChoice = await assertField(page, FIELD_KEYS.matrixChoice, '矩阵选择')
-      const matrixRadios = matrixChoice.getByRole('radio')
-      await expect(matrixRadios, '矩阵选择应有 3×3 共 9 个选项').toHaveCount(9)
-      for (const index of data.matrixChoiceIndexes) {
-        await clickWhenReady(matrixRadios.nth(index))
-        await expect(matrixRadios.nth(index), `矩阵选择第 ${Math.floor(index / 3) + 1} 行应选中目标列`).toBeChecked()
-      }
-      const ranking = await assertField(page, FIELD_KEYS.ranking, '排序题')
-      await rankOptions(ranking, data.ranking)
-      const rankedLabels = await ranking.locator('.fb-runtime-ranking-ranked-list .fb-runtime-ranking-label').allTextContents()
-      expect(rankedLabels.map((value) => value.trim()), '排序题顺序应与测试数据完全匹配').toEqual(data.ranking)
-      const rating = await assertField(page, FIELD_KEYS.rating, '评分题')
-      const ratingButtons = rating.locator('button.rating-item')
-      await expect(ratingButtons, '评分题应显示 5 个评分按钮').toHaveCount(5)
-      await clickWhenReady(ratingButtons.first())
-      await expect(ratingButtons.first().locator('.rating-icon--accent'), '评分题应支持选择 1 分下边界').toBeVisible()
-      await clickWhenReady(ratingButtons.nth(data.rating - 1))
-      await expect(ratingButtons.nth(data.rating - 1).locator('.rating-icon--accent'), '评分题应选择 5 分').toBeVisible()
-      const nps = await assertField(page, FIELD_KEYS.nps, 'NPS')
-      const npsButtons = nps.locator('button.nps-scale__score-btn')
-      await expect(npsButtons, 'NPS 应显示 1 到 10 共 10 个分值').toHaveCount(10)
-      const npsMinimumButton = npsButtons.filter({ hasText: /^1$/ })
-      await clickWhenReady(npsMinimumButton)
-      await expect(npsMinimumButton, 'NPS 应支持选择 1 分下边界').toHaveClass(/fb-text-white/)
-      const npsButton = nps.locator('button.nps-scale__score-btn').filter({ hasText: new RegExp(`^${data.nps}$`) })
-      await clickWhenReady(npsButton)
-      await expect(npsButton, 'NPS 应支持选择 10 分上边界').toHaveClass(/fb-text-white/)
-      await expect(npsMinimumButton, '选择 NPS 10 分后，1 分应取消选中').not.toHaveClass(/fb-text-white/)
-      logger('info', '第 3 页高级题目和题组填写及逐项断言执行完成', {
-        cascader: data.cascader,
-        groupUsername: data.groupUsername,
-        groupMobile: data.groupMobile,
-        groupEmail: data.groupEmail,
-        matrixCells: 9,
-        matrixChoice: ['题目1/选项1', '题目2/选项2', '题目3/选项3'],
-        ranking: data.ranking,
-        rating: data.rating,
-        nps: data.nps,
-      })
-
-      setAttemptPhase('最终提交')
-      if (linkedFormContract?.checkPageValidation && attempt === 1) {
-        await clickWhenReady(fieldGroup.locator('.fb-field-group-add-btn'))
-        await flowExpect(groupInstances, '添加后应出现第二个题组').toHaveCount(2)
-        const requestsBefore = submissionRequestCount
-        await clickWhenReady(page.locator('.fb-runtime-submit-button-wrap button.fb-runtime-submit-button'))
-        const secondGroup = groupInstances.nth(1)
-        const secondName = secondGroup.locator('.fb-runtime-field-group-instance-content > [data-field-key]').first()
-        await flowExpect(secondName.locator('.fb-runtime-field-error'), '第二个题组的姓名应显示必填错误').toBeVisible()
-        await flowExpect(secondName, '页面应定位到第二个题组的首个错误字段').toBeInViewport()
-        await expect(groupInstances.first().locator('.fb-runtime-field-error'), '第一个题组应保持合法').toHaveCount(0)
-        flowExpect(submissionRequestCount, '重复题组必填校验不得创建答卷').toBe(requestsBefore)
-        await clickWhenReady(secondGroup.locator('.fb-runtime-field-group-instance-remove'))
-        await flowExpect(groupInstances, '移除空的第二个题组后恢复原答卷').toHaveCount(1)
-        pageValidationChecks.secondGroup = { invalidField: FIELD_KEYS.groupUsername,
-          remainingInstances: await groupInstances.count(), newSubmissions: submissionRequestCount - requestsBefore }
-      }
+      const { choiceSupplements } = filled
+      if (filled.pageValidationChecks) pageValidationChecks = filled.pageValidationChecks
       logger('info', '所有题目填写完成，点击“提交”并等待提交接口响应')
       stopPreservingSubmission = await preserveMutationResponseBeforeNavigation(page, {
         origin: publicOrigin, path: `/f/form/${configuredFormId}/submission`,

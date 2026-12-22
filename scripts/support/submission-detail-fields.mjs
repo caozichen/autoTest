@@ -3,6 +3,23 @@ import { expect as flowExpect } from './environment-timeouts.mjs'
 
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+export const SUBMISSION_REMARK_TAB_LABEL = /^\s*(?:备注|備註|Remarks)(?:\s*(?:\(\d+\)|（\d+）))?\s*$/i
+export const SUBMISSION_CHANGE_DETAILS_TAB_LABEL = /^\s*(?:变更详情|變更詳情|Change Details)(?:\s*(?:\(\d+\)|（\d+）))?\s*$/i
+export const SUBMISSION_AUTO_NUMBER_LABEL = /^(?:自动编号|自動編號|Auto number)$/i
+
+export async function assertDetailAutoNumber(scope, data) {
+  if (typeof data?.show_special_code !== 'boolean') return
+  const row = scope.locator('.reply-section--system .reply-kv__row').filter({
+    has: scope.page().locator('.reply-kv__label').filter({ hasText: SUBMISSION_AUTO_NUMBER_LABEL }),
+  })
+  if (data.show_special_code) {
+    await expect(row, '启用过自动编号的提报详情应显示编号行').toBeVisible()
+    await expect(row.locator('.reply-kv__value'), '详情自动编号应与接口一致').toHaveText(data.submission?.special_code || '-')
+  } else {
+    await expect(row, '从未启用自动编号的提报详情应隐藏编号行').toHaveCount(0)
+  }
+}
+
 export function buildAdminApiPath(apiPathPrefix, resourcePath) {
   const normalizedPrefix = String(apiPathPrefix || '').replace(/^\/+|\/+$/g, '')
   const normalizedResourcePath = String(resourcePath || '').replace(/^\/+/, '')
@@ -89,4 +106,65 @@ export async function detailFieldRows(page, reference, { scope = page, identity 
   }
   if (identity || occurrence === 1) return exact.and(scope.locator('.reply-kv__row:not([data-group-code]), .reply-kv__row[data-group-code=""]'))
   return exact
+}
+
+const CONTACT_TYPES = new Set(['username', 'mobile', 'email', 'idcard', 'landlinephone', 'address', 'birthday'])
+
+export async function inspectDetailSections(page, scope, data, layout, expectedChannel, groupIndex = 1, { legacyChannel = false } = {}) {
+  const submission = data.submission ?? data
+  const items = data.items ?? submission.items ?? []
+  const channel = submission.channel
+  const channelItem = items.find(item => item.item_key === 'channel')
+  if (expectedChannel) {
+    expect(channel?.code, '详情渠道编码应匹配本次分享链接').toBe(expectedChannel.code)
+    expect(channel?.title, '详情渠道名称应匹配本次发布配置').toBe(expectedChannel.title)
+    expect(channelItem?.value?.map(entry => entry.answer) ?? [], '渠道原始答案应保留编码').toContain(expectedChannel.code)
+  }
+  const title = expectedChannel?.title || (channel?.code && (channel.title?.trim() || channel.code))
+  if (layout === 'page' && title) {
+    const label = channelItem?.item_label ?? channelItem?.label ?? channelItem?.title ?? 'channel'
+    const system = scope.locator('.reply-section--system')
+    const row = system.locator('.reply-kv__row').filter({
+      has: page.locator('.reply-kv__label').and(page.getByText(label, { exact: true })),
+    })
+    await expect(row, '系统信息应唯一显示渠道').toHaveCount(1)
+    const channelCode = expectedChannel?.code ?? channel?.code
+    if (legacyChannel && channelCode) {
+      const accepted = new RegExp(`^(?:${escapeRegExp(title)}|${escapeRegExp(channelCode)})$`)
+      await expect(row.locator('.reply-kv__value'), '旧版详情应显示正确的渠道名称或编码').toHaveText(accepted)
+    } else {
+      await expect(row.locator('.reply-kv__value'), '详情应优先显示渠道名称').toHaveText(title)
+    }
+  }
+
+  const drawer = layout === 'contact'
+  const section = scope.locator(drawer ? '.reply-section--contact' : '.reply-section--response')
+  const contacts = items.filter(item => CONTACT_TYPES.has(String(item.type_code ?? item.typeCode).replaceAll('_', '').toLowerCase()))
+  const grouped = contacts.some(item => item.group_code)
+  const counts = new Map()
+  for (const item of contacts) {
+    const label = item.item_label ?? item.itemLabel ?? item.label ?? item.title
+    if (!label) continue
+    const group = item.group_code ?? ''
+    const index = Number(item.group_index ?? 1)
+    // 联系人抽屉仅展示当前实例，独立详情页保留题组属性。
+    if (drawer && grouped && (!group || index !== groupIndex)) continue
+    const key = JSON.stringify([label, drawer ? '' : group, !drawer && group ? index : null])
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  for (const [key, count] of counts) {
+    const [label, group, index] = JSON.parse(key)
+    const rows = section.locator('.reply-kv__row').filter({
+      has: page.locator('.reply-kv__label').filter({ hasText: new RegExp('(?:^|\\s/\\s)' + escapeRegExp(label) + '$') }),
+    })
+    const matches = group
+      ? rows.and(scope.locator('[data-group-code=' + JSON.stringify(group) + '][data-group-index="' + index + '"]'))
+      : rows.and(scope.locator('.reply-kv__row:not([data-group-code]), .reply-kv__row[data-group-code=""]'))
+    await expect(matches, `联系人字段“${label}”应在${group || '非题组区域'}显示正确次数`).toHaveCount(count)
+  }
+  if (drawer) {
+    await expect(section.locator('.reply-kv__row'), '联系人抽屉不能混入其他实例或普通题目')
+      .toHaveCount([...counts.values()].reduce((sum, n) => sum + n, 0))
+  }
+  return { contactGroups: counts.size, channelChecked: Boolean(title && !drawer) }
 }
