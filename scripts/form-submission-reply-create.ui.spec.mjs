@@ -515,7 +515,7 @@ export async function fillAllFields(page, fieldKeys, data, fixtures, logger, rad
   data.selectedTime = (await timeTrigger.innerText()).trim()
 
   const imageUpload = await requiredField(page, fieldKeys.imageUpload, '图片上传')
-  await uploadAndAssert(imageUpload, fixtures.imagePath, '图片上传')
+  await uploadAndAssert(imageUpload, fixtures.imagePath, '图片上传', logger)
   const fileUpload = await requiredField(page, fieldKeys.fileUpload, '文件上传')
   await uploadAndAssert(fileUpload, fixtures.filePath, '文件上传')
 

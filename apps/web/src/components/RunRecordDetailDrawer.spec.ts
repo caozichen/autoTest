@@ -959,6 +959,28 @@ describe('RunRecordDetailDrawer', () => {
     })
   })
 
+  it('shows recovered images under warnings only, retaining their original errors', async () => {
+    const record = networkRecord()
+    const images = record.scripts[0]!.resourceResponses!
+    images[images.length - 2]!.warning = true
+    const { root } = mountDrawer(ref(record))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="select-responses"]')?.click()
+    await nextTick()
+    root.querySelectorAll<HTMLButtonElement>('.network-category-switch button')[1]?.click()
+    await nextTick()
+    const filter = root.querySelector<HTMLSelectElement>('select[aria-label="筛选资源加载结果"]')!
+    expect(filter.textContent).toContain('失败（1）')
+    expect(filter.textContent).toContain('告警（1）')
+    filter.value = 'warning'
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    const rows = root.querySelectorAll('.resource-response-row')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.textContent).toContain('HTTP 404 Not Found')
+    expect(rows[0]?.classList.contains('is-failed')).toBe(false)
+  })
+
   it('separates resources from APIs, prioritizes failures and caps each rendered page', async () => {
     const { root } = mountDrawer(ref(networkRecord()))
     await nextTick()

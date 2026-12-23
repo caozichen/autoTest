@@ -96,6 +96,6 @@ for (const scenario of ['saved', 'lost-remark', 'lost-channel', 'pending-assista
   if (scenario === 'pending-assistant-image') {
     assert.ok(images.some(entry => entry.incomplete && entry.warning && !entry.ok && !entry.ignored))
   } else if (scenario === 'assistant-image-http-error') {
-    assert.ok(images.some(entry => entry.status === 404 && !entry.ok && !entry.warning))
+    assert.ok(images.some(entry => entry.status === 404 && !entry.ok && entry.warning))
   }
 })

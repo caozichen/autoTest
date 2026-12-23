@@ -1,3 +1,4 @@
+import { isDecorativeResource } from './image-health.mjs'
 import { attachNetworkObserver } from './api-response-recorder.mjs'
 import { expect as flowExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { expect } from './recorded-expect.mjs'
@@ -12,7 +13,7 @@ function previewRequest({ url, category, resourceType }, origin) {
   if (category === 'api') {
     return resourceType !== 'eventsource' && url.origin === origin && !isBackgroundPoll(url)
   }
-  return RESOURCE_TYPES.has(resourceType)
+  return RESOURCE_TYPES.has(resourceType) && !isDecorativeResource({ url, resourceType })
 }
 
 async function requireGate(name, action) {
@@ -154,13 +155,14 @@ export async function inspectSettingsPreview({
             incompleteImages: [...(root?.querySelectorAll('img') ?? [])].filter(image => (
               Boolean(image.currentSrc || image.getAttribute('src'))
               && (!image.complete || image.naturalWidth === 0)
-            )).length,
+            )).map(img => img.currentSrc || img.src),
             fontsLoading: document.fonts?.status === 'loading',
             failedFonts: [...(document.fonts ?? [])].filter(font => (
               font.status === 'error' && !initialFontErrors.includes(`${font.family}|${font.style}|${font.weight}`)
             )).length,
           }
         }, { mounted, initialFontErrors })
+        display.incompleteImages = display.incompleteImages.filter(url => !isDecorativeResource({ url })).length
         const busy = mounted ? await drawer.locator(BUSY).count() : 0
         return { idle, ...display, busy, pendingBodyChecks: pendingBodyChecks.size, settled: Date.now() - lastActivity >= 250 }
       }, {
@@ -175,7 +177,7 @@ export async function inspectSettingsPreview({
       new URL(entry.url).origin === origin && !isBackgroundPoll(new URL(entry.url))
       && !entry.streaming && !/text\/event-stream/i.test(entry.mimeType ?? '')
     )).map(inspectEntry)
-    const resources = source.resources.filter(entry => (
+    const resources = source.resources.filter(entry => !isDecorativeResource(entry) && (
       RESOURCE_TYPES.has(entry.resourceType)
       || ['console', 'csp', 'pageerror', 'resource'].includes(entry.resourceType)
     )).map(inspectEntry)

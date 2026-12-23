@@ -1,10 +1,7 @@
-import { launchGoogleChrome } from './support/google-chrome.mjs'
-import { closePlaywrightHandles, closePlaywrightOnAbort, throwIfRunAborted } from './playwright-run-control.mjs'
+import { check, parameter, requireActivityEnvironment, runActivityAdmin } from './support/activity-admin.mjs'
+import { throwIfRunAborted } from './playwright-run-control.mjs'
 import { expect } from './support/recorded-expect.mjs'
 import { expect as flowExpect, scaleTimeout } from './support/environment-timeouts.mjs'
-import { attachNetworkObserver } from './support/api-response-recorder.mjs'
-import { waitForPageResponsesBeforeNavigation } from './support/page-response-completion.mjs'
-import { observeUiReadiness } from './support/ui-readiness.mjs'
 import { parseFormLinkContract } from './support/form-link-contract.mjs'
 import { assertSubmissionScore } from './support/form-scoring.mjs'
 import { verifyOnsitePayment } from './support/activity-onsite-confirm.mjs'
@@ -12,23 +9,8 @@ import { inspectActivityLists } from './support/activity-enrollment-lists.mjs'
 import { manageActivitySubmissions } from './support/activity-submission-management.mjs'
 import { verifyCancellation } from './support/activity-cancellations.mjs'
 
-function check(actual, expected, label) {
-  expect(actual, label).toEqual(expected)
-  flowExpect(actual, label).toEqual(expected)
-}
-
-function parameter(variables, key) {
-  const raw = variables[key]
-  if (!raw) throw new Error(`缺少 ${key}，请传入活动创建及公开报名结果`)
-  return typeof raw === 'string' ? JSON.parse(raw) : raw
-}
-
 export function resolveManagement({ variables = {}, environmentCode, siteBaseUrl, apiBaseUrl, extraHTTPHeaders }) {
-  const site = new URL(siteBaseUrl)
-  if (!['TEST', 'HK_PROD'].includes(environmentCode) || site.hostname.endsWith('.lingxi360.com')
-    || new URL(apiBaseUrl).origin !== site.origin || !extraHTTPHeaders?.Authorization) {
-    throw new Error('活动报名管理需要香港版同源后台及登录凭据')
-  }
+  requireActivityEnvironment({ siteBaseUrl, apiBaseUrl, environmentCode, extraHTTPHeaders })
   const form = parseFormLinkContract(variables.FORM_CONTRACT)
   const activity = parameter(variables, 'ACTIVITY_CONTRACT')
   const enrollment = parameter(variables, 'ACTIVITY_ENROLLMENT_CONTRACT')
@@ -93,23 +75,6 @@ export function resolveManagement({ variables = {}, environmentCode, siteBaseUrl
   check(Boolean(enrollment.orderNo), Boolean(activity.payment), '订单应对应本次现场付款活动')
   if (activity.payment) flowExpect(enrollment.orderNo).toMatch(/^[a-zA-Z0-9_-]+$/)
   return { activity, form, enrollment, assertions, names }
-}
-
-function adminRequests(context, options, formId) {
-  const base = `${options.apiBaseUrl.replace(/\/$/, '')}/be`
-  const request = async (path, data, expectedCode = 0) => {
-    throwIfRunAborted(options.signal)
-    const response = await context.request.fetch(`${base}${path}`, {
-      method: data ? 'POST' : 'GET', headers: { Authorization: options.extraHTTPHeaders.Authorization },
-      data, maxRedirects: 0, maxRetries: data ? 0 : 1, timeout: scaleTimeout(30000),
-    })
-    check(response.ok(), true, `管理端 ${path} HTTP 成功`)
-    const body = await response.json()
-    check(Number(body.code), expectedCode, `管理端 ${path} 业务码`)
-    return body.data
-  }
-  const read = (path = '') => request(`/form/${formId}${path}`)
-  return { request, read }
 }
 
 async function readRows({ read, enrollment }) {
@@ -212,46 +177,11 @@ async function managementResult(context, { payment, submissions, cancellation })
 
 export async function run(options) {
   const input = resolveManagement(options)
-  const { siteBaseUrl, apiBaseUrl, signal, artifactWriter, logger, ignoreHTTPSErrors, extraHTTPHeaders } = options
-  const locale = input.activity.adminLocale
+  const { signal, logger } = options
   throwIfRunAborted(signal)
   if (input.blockedResult) {
     logger?.('info', '公开报名已验证整份名额拦截，无答卷，跳过报名管理操作')
     return input.blockedResult
   }
-  const browser = await launchGoogleChrome()
-  const stop = closePlaywrightOnAbort(signal, () => ({ browser }), { logger })
-  let observer
-  let page
-  try {
-    const context = await browser.newContext({ ignoreHTTPSErrors, locale, timezoneId: 'Asia/Hong_Kong', viewport: { width: 1680, height: 1050 } })
-    observer = attachNetworkObserver(context, { initialPhase: '校验活动与报名来源',
-      onApiResponse: options.recordApiResponse, onResourceResponse: options.recordResourceResponse })
-    await observer.ready
-    await context.addInitScript(({ origin, token, locale }) => {
-      if (location.origin !== origin) return
-      localStorage.setItem('token', token)
-      localStorage.setItem('arco-locale', locale)
-    }, { origin: new URL(siteBaseUrl).origin, token: extraHTTPHeaders.Authorization, locale })
-    page = await context.newPage()
-    observeUiReadiness(page)
-    page.setDefaultTimeout(scaleTimeout(15000))
-    page.setDefaultNavigationTimeout(scaleTimeout(60000))
-    const output = await manage({ ...input, ...adminRequests(context, options, input.activity.formId), browser, options, observer,
-      page, siteBaseUrl, apiBaseUrl, signal, artifactWriter, logger, check })
-    await waitForPageResponsesBeforeNavigation(page, observer, { origins: [new URL(siteBaseUrl).origin], signal, logger })
-    logger('success', '已核对活动提报、报名记录及管理操作', { activityCode: output.activityCode, activeCount: output.enrollmentIds.length })
-    return output
-  } catch (error) {
-    if (page && !signal?.aborted) {
-      const artifact = await artifactWriter.captureScreenshot(page, `screenshots/活动报名管理-${Date.now()}.png`,
-        { fullPage: true, animations: 'disabled' }).catch(() => undefined)
-      logger('error', '活动报名管理校验失败', { artifact })
-    }
-    throw error
-  } finally {
-    try { await observer?.stop({ signal }) } finally {
-      if (!await stop()) await closePlaywrightHandles({ browser }, { logger })
-    }
-  }
+  return runActivityAdmin(options, input, '活动报名管理', manage)
 }

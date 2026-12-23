@@ -66,6 +66,18 @@ const TRANSLATION_STAGE_MODULES = [
 export function inferAssertionModule(scriptId, name) {
   const text = String(name || '')
   const normalizedScriptId = String(scriptId || '')
+  if (normalizedScriptId === 'activity-attendance-manage') {
+    if (/时长|分钟|签退|认定|duration|signout/.test(text)) return '签退与参与时长'
+    if (/签到|扫码|签名|出席|attendance/.test(text)) return '签到与出席'
+    if (/场次|时段|改期|人次|session/.test(text)) return '活动场次'
+    return '活动报名关联'
+  }
+  if (normalizedScriptId === 'activity-template-lifecycle') {
+    if (/版本|冲突|令牌|revisions/.test(text)) return '活动版本与并发编辑'
+    if (/归档|删除|复制|archive|duplicate/.test(text)) return '活动复制与归档'
+    if (/题|付款|通知|配置|时段|场次|名额|库存/.test(text)) return '活动配置继承'
+    return '活动模板'
+  }
   if (normalizedScriptId === 'activity-public-enroll') {
     if (/协议|分类标签|通知|预览/.test(text)) return '活动发布设置'
     if (/扫码|二维码|查询|统计|计票|回馈|反馈|推广|联署/.test(text)) return '活动报名结果'

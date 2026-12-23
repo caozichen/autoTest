@@ -95,7 +95,7 @@ test('发布审批与反馈核准使用各自的状态文案', () => {
   assert.throws(() => assertAuditStatus({ audit_status: 'processing', audit_status_text: '审批中' }, 'publication'))
 })
 
-test('反馈核准只约束系统模板，拒绝旧文案或缺少管理链接的模板', () => {
+test('反馈核准只约束系统模板，兼容新旧核准文案，拒绝无关文案或缺少管理链接的模板', () => {
   const admin = { subject: '反馈核准 {{表单名称[form.title]}}', body: '反馈核准 {{表单名称[form.title]}} {{表单链接[form.url]}}' }
   const user = { subject: '{{表单名称[form.title]}}反馈核准未通过', body: '{{表单名称[form.title]}}反馈核准未通过' }
   const templates = {
@@ -106,8 +106,16 @@ test('反馈核准只约束系统模板，拒绝旧文案或缺少管理链接�
     customized: { admin: { submission_audit_approving: { email: { subject: '机构自定义内容' } } } },
   }
   assertAuditTemplates(templates)
+  admin.subject = '【审核提醒】有新的审核信息待处理{{表单名称[form.title]}}'
+  admin.body = '{{表单名称[form.title]}}有新的审核信息待处理，点击链接查看 {{表单链接[form.url]}} 填报详情'
+  user.subject = '{{表单名称[form.title]}}未能核准通过'
+  user.body = '很抱歉，您未能通过{{表单名称[form.title]}}的核准，非常感谢您的参与！'
+  assertAuditTemplates(templates)
+  assert.throws(() => assertAuditTemplates({ original: { ...templates.original,
+    user: { submission_audit_rejected: { email: { ...user, body: '您已通过{{表单名称[form.title]}}的核准' } } },
+  } }))
   const before = admin.body
-  admin.body = admin.subject
+  admin.body = before.replace('{{表单链接[form.url]}}', '')
   assert.throws(() => assertAuditTemplates(templates))
   admin.body = before
   user.subject = '{{表单名称[form.title]}}审核被拒绝'

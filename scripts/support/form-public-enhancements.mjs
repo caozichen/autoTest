@@ -71,6 +71,19 @@ export async function readPublicStock(page, formId) {
 
 // All submissions and queries below originate from visible controls. GET reads
 // verify their effects; no request is replayed or rewritten to simulate UI work.
+export async function decodeQrImage(image) {
+  const pixels = await image.evaluate(async img => {
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = img.naturalWidth; canvas.height = img.naturalHeight
+    const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0)
+    return { width: canvas.width, height: canvas.height, data: Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data) }
+  })
+  const decoded = jsQR(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height)
+  requireExpect(Boolean(decoded), '实际二维码图片必须可解码').toBe(true)
+  return new URL(decoded.data)
+}
+
 export async function inspectPublicEnhancements({ page, browser, formId, submissionId,
   submissionBody, resultResponse, enhancements, data, supplements, artifactWriter,
   networkObserver, signal, logger, ignoreHTTPSErrors, activityStats }) {
@@ -81,6 +94,7 @@ export async function inspectPublicEnhancements({ page, browser, formId, submiss
     networkObserver, { origins: [origin], timeoutMs: scaleTimeout(45_000), signal, logger }),
   '结果页面接口及资源必须完成').toBe(true)
   const summary = { formId, submissionId, supplements, checks: [] }
+  if (enhancements.resultQuerySkipReason) summary.resultQuerySkipReason = enhancements.resultQuerySkipReason
   if (Number(enhancements.resultDisplay?.enabled) === 1) {
     await expect(page.locator('[data-public-result-card]'), '提交成功页显示自动统计').toBeVisible()
     const questions = result?.result_display?.questions ?? []
@@ -134,16 +148,7 @@ export async function inspectPublicEnhancements({ page, browser, formId, submiss
       await expect(card.locator('h3'), '提交记录二维码标题').toHaveText(title)
       await expect(card.locator('h3 + p'), '提交记录二维码说明').toHaveText(enhancements.viewQrcode.body)
     }
-    const pixels = await card.locator('img').evaluate(async img => {
-      await img.decode()
-      const canvas = document.createElement('canvas')
-      canvas.width = img.naturalWidth; canvas.height = img.naturalHeight
-      const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0)
-      return { width: canvas.width, height: canvas.height, data: Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data) }
-    })
-    const decoded = jsQR(new Uint8ClampedArray(pixels.data), pixels.width, pixels.height)
-    requireExpect(Boolean(decoded), '实际二维码图片必须可解码').toBe(true)
-    const url = new URL(decoded.data)
+    const url = await decodeQrImage(card.locator('img'))
     requireExpect(url.origin, '二维码必须属于当前公开环境').toBe(origin)
     expect(url.searchParams.get('form_id'), '二维码绑定当前表单').toBe(formId)
     expect(url.searchParams.get('submission_id'), '二维码绑定当前答卷').toBe(submissionId)

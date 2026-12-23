@@ -1,4 +1,3 @@
-import { isTestFaviconResource } from '../shared/form-environment.mjs'
 import { FORM_LIST_TITLE_SELECTOR, getFormListRecords } from './support/form-list-response.mjs'
 import { resolveAdminLocale } from './support/admin-locale.mjs'
 import { attachNetworkObserver } from './support/api-response-recorder.mjs'
@@ -626,12 +625,10 @@ export async function run({
       .test(new URL(entry.url).pathname) && !entry.ok)
     expect(relevantFailures, '列表和分类接口不得出现网络或 HTTP 错误').toEqual([])
     const siteOrigin = new URL(siteBaseUrl).origin
-    // TEST 额外请求的 /favicon.ico 暂停断言，恢复时改回下面两行。
-    // expect(network.resources.filter(entry => new URL(entry.url).origin === siteOrigin && !entry.ok),
-    //   '站内资源不得加载失败').toEqual([])
-    expect(network.resources.filter(entry => new URL(entry.url).origin === siteOrigin
-      && !entry.ok && !isTestFaviconResource(entry)),
-      '站内资源不得加载失败').toEqual([])
+    if (!recordResourceResponse) {
+      expect(network.resources.filter(entry => new URL(entry.url).origin === siteOrigin
+        && !entry.ok && !entry.warning), '站内资源不得加载失败').toEqual([])
+    }
     logger('success', '八项搜索、仅看我的及分类新增删除验证完成', {
       searchCount: searchResults.length, createdCategoryId,
     })

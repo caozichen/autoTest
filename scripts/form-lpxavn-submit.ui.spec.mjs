@@ -13,6 +13,7 @@ import { scaleTimeout } from './support/environment-timeouts.mjs'
 import { expect as flowExpect } from './support/environment-timeouts.mjs'
 
 import { expect } from './support/recorded-expect.mjs'
+import { checkUploadPreview, observeUploadPreview } from './support/upload-preview.mjs'
 import { assertRadioChoiceImages, clickRadioOption, radioOptionControl } from './support/form-choice-images.mjs'
 import { attachNetworkObserver } from './support/api-response-recorder.mjs'
 import { launchGoogleChrome } from './support/google-chrome.mjs'
@@ -1515,21 +1516,22 @@ async function createUploadFixtures(runId, artifactWriter) {
   }
 }
 
-async function uploadAndAssert(card, filePath, label) {
+async function uploadAndAssert(card, filePath, label, logger = () => {}) {
   const input = card.locator('input[type="file"]')
   await expect(input, `“${label}”应包含文件选择控件`).toHaveCount(1)
-  await input.setInputFiles(filePath)
   const fileName = filePath.split(/[\\/]/).pop()
   const uploadStatus = card.locator('.fb-runtime-upload-status')
-  await expect(uploadStatus, `“${label}”应显示上传状态`).toBeVisible()
   const completionOptions = { timeout: scaleTimeout(UPLOAD_TIMEOUT_MS) }
-  if (label === '图片上传') {
-    const previewImage = card.locator('.fb-runtime-upload-image-preview img')
-    await expect(previewImage, '图片上传完成后应显示一个缩略图').toHaveCount(1, completionOptions)
-    await expect(previewImage, '图片上传缩略图应可见').toBeVisible(completionOptions)
-    await expect(previewImage, '图片上传结果应保留原文件名').toHaveAttribute('alt', fileName, completionOptions)
-    await expect(previewImage, '图片上传结果应包含可访问地址').toHaveAttribute('src', /\S+/, completionOptions)
-    return
+  const observer = label === '图片上传' ? observeUploadPreview(card.page(), fileName) : null
+  try {
+    await input.setInputFiles(filePath)
+    await expect(uploadStatus, `“${label}”应显示上传状态`).toBeVisible()
+    if (observer) {
+      await checkUploadPreview(card.locator('.fb-runtime-upload-image-preview img'), fileName, observer, logger, completionOptions.timeout)
+      return
+    }
+  } finally {
+    observer?.close()
   }
   await expect(card, `“${label}”上传完成后应回显文件名`).toContainText(fileName, completionOptions)
 }
@@ -1779,7 +1781,7 @@ export async function fillPublishedPages({
   }).not.toBe(timePlaceholder)
   data.selectedTime = (await timeTrigger.innerText()).trim()
   const imageUpload = await assertField(page, FIELD_KEYS.imageUpload, '图片上传')
-  await uploadAndAssert(imageUpload, fixtures.imagePath, '图片上传')
+  await uploadAndAssert(imageUpload, fixtures.imagePath, '图片上传', logger)
   const fileUpload = await assertField(page, FIELD_KEYS.fileUpload, '文件上传')
   await uploadAndAssert(fileUpload, fixtures.filePath, '文件上传')
 

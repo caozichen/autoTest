@@ -1,3 +1,4 @@
+import { isDecorativeResource } from './support/image-health.mjs'
 import { assertDetailChoiceSupplements, detailFieldRows, parseFieldIdentities } from './support/submission-detail-fields.mjs'
 import { assertSupplementPayload } from './support/form-public-enhancements.mjs'
 import { parseChoiceSupplements, editChoiceSupplements, expectedSupplementEditSnapshot, readPublicChoiceStock } from './support/submission-management-enhancements.mjs'
@@ -259,6 +260,7 @@ function actionableButton(page, namePattern) {
 }
 
 async function assertInitialDetailStructure(page, {
+  networkObserver,
   submissionId,
   assertions,
   verifyConfiguredAssertions = true,
@@ -329,6 +331,7 @@ async function assertInitialDetailStructure(page, {
       ).toContainText(field.expectedText)
     }
   }
+  await networkObserver.verifyImages(page, page.locator('.reply-kv__value img[src], main img[src]'), scaleTimeout(10_000))
   return editButton
 }
 
@@ -669,6 +672,7 @@ export async function run({
         && !/\/translation\/ai\/status\/?$/.test(url.pathname)
     }
     return ['document', 'script', 'stylesheet', 'image', 'font'].includes(resourceType)
+      && !isDecorativeResource({ url, resourceType })
   }
   const waitForPrerequisites = async (stage) => {
     throwIfRunAborted(signal)
@@ -708,6 +712,7 @@ export async function run({
       initialPhase: '浏览器初始化',
       onApiResponse: recordApiResponse,
       onResourceResponse: recordResourceResponse,
+      verifyDetailImages: true,
     })
     await networkObserver.ready
     page = await context.newPage()
@@ -743,7 +748,7 @@ export async function run({
     await flowExpect(page, 'Token 生效后不应跳转登录页').not.toHaveURL(/\/login(?:[/?#]|$)/)
     await flowExpect(page, '编辑前必须定位本次提报的精确详情地址').toHaveURL(detailUrl)
     await waitForUiReady(page, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-    const editButton = await assertInitialDetailStructure(page, { submissionId, assertions })
+    const editButton = await assertInitialDetailStructure(page, { networkObserver, submissionId, assertions })
     await assertPersistedSearchSamples(page, { apiBaseUrl, formId, submissionId, searchSamples: assertions.searchSamples })
     const originalAnswers = verifyPersistence ? await detailAnswersSnapshot(page) : null
     const scoreEnabled = typeof assertions.totalScore === 'string'
@@ -837,6 +842,7 @@ export async function run({
     await flowExpect(page, '保存后必须仍在原提报详情地址').toHaveURL(detailUrl)
     await waitForUiReady(page, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
     await assertInitialDetailStructure(page, {
+      networkObserver,
       submissionId,
       assertions,
       verifyConfiguredAssertions: false,
@@ -851,7 +857,7 @@ export async function run({
       await page.reload({ waitUntil: 'domcontentloaded' })
       await flowExpect(page, '刷新后应仍然打开原提报').toHaveURL(detailUrl)
       await waitForUiReady(page, { timeout: scaleTimeout(NAVIGATION_TIMEOUT_MS) })
-      await assertInitialDetailStructure(page, { submissionId, assertions, verifyConfiguredAssertions: false })
+      await assertInitialDetailStructure(page, { networkObserver, submissionId, assertions, verifyConfiguredAssertions: false })
       await assertAppliedDetailValues(page, editValues)
       if (appliedEditFields.length === 0 && !editedSupplements && !selectEdit) {
         expect(await detailAnswersSnapshot(page), '原答案直接提交并刷新后，全部题目答案、矩阵、附件和图片应保持一致').toEqual(originalAnswers)

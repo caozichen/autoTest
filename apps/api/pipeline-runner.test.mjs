@@ -571,7 +571,7 @@ test('three environments concurrently execute registered fixture modules through
     assert.equal(record.status, 'passed', record.error)
     assert.equal(record.scripts[1].output.requestPath, '/form?id=registered-form')
     assert.equal(record.scripts[2].output.inheritedForm, 'registered-form')
-    assert.equal(record.scripts[1].output.timeoutMs, code === 'HK_PROD' ? 3000 : 1000)
+    assert.equal(record.scripts[1].output.timeoutMs, code === 'HK_PROD' ? 1500 : 1000)
     assert.equal(record.scripts[2].output.order, 'environment')
     assert.equal(record.scripts[2].output.environmentCode, code)
     assert.match(record.scripts[0].logs[0].message, /registered fixture/)

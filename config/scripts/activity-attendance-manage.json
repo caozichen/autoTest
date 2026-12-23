@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "id": "activity-attendance-manage",
+  "name": "活动场次、签到与出席管理",
+  "description": "承接香港版活动发布、公开报名和业务管理结果，验证场次增删、改期、暂停、取消、备注、三种签到入口和参与时长。创建时设 ACTIVITY_DURATION_MODE=checkinout 可验证签退和补签退。无有效报名时仅核对拦截或取消结果。",
+  "directory": "scripts",
+  "entryFile": "activity-attendance-manage.ui.spec.mjs",
+  "timeoutMs": 900000,
+  "enabled": true,
+  "inputParameters": [],
+  "responseVariableBindings": [
+    {
+      "id": "activity-attendance-manage-result",
+      "variableName": "ACTIVITY_ATTENDANCE_CONTRACT",
+      "responsePath": "attendanceContract",
+      "secret": false
+    }
+  ],
+  "tags": [
+    "Playwright",
+    "UI",
+    "Headless Chrome",
+    "表单活动",
+    "活动场次、签到与出席管理",
+    "P0"
+  ],
+  "createdAt": "2026-12-22T07:14:34.617Z",
+  "updatedAt": "2026-12-22T07:14:34.617Z"
+}

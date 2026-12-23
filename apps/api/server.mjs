@@ -671,7 +671,7 @@ export function createRunnerServer({
     }),
     limits: {
       ...Object.fromEntries(Object.entries(scriptRuntimeDiagnostics()).filter(([id]) => id !== 'scriptModuleImportAttempts').map(([id, value]) => [id, {
-        label: ({ defaultScriptTimeoutMs: '默认脚本超时 / HK 按现有规则放大', minScriptTimeoutMs: '脚本配置超时下限', maxScriptTimeoutMs: '脚本配置超时上限',
+        label: ({ defaultScriptTimeoutMs: '默认脚本超时 / HK 执行时按 1.5 倍计算', minScriptTimeoutMs: '脚本配置超时下限', maxScriptTimeoutMs: '脚本配置超时上限',
           abortCleanupTimeoutMs: '取消清理等待期限', maxApiResponses: 'API 响应采集上限', maxResourceResponses: '资源响应采集上限', maxNetworkFailureLogs: '网络失败日志上限', maxCaptureTextLength: '采集文本长度上限 / 字符' })[id],
         value, unit: id.endsWith('Ms') ? 'ms' : 'count',
       }])),

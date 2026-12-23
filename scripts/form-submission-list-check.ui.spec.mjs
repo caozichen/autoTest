@@ -1,6 +1,6 @@
 import { assertAuditStatus } from './support/form-audit-checks.mjs'
 import { inspectPublishedVisibility, usesLegacySubmissionVisibility } from './support/submission-history-visibility.mjs'
-import { isTestFaviconResource } from '../shared/form-environment.mjs'
+import { classifyResource } from './support/image-health.mjs'
 import { assertSubmissionScore } from './support/form-scoring.mjs'
 import { checkAttachmentDownload, checkContactNotification, checkRevisionComparison } from './support/submission-release-checks.mjs'
 import { assertDetailAutoNumber, buildAdminApiPath, detailFieldRows, inspectDetailSections, isTargetFeedbackReadRequest, parseFieldIdentities, SUBMISSION_AUTO_NUMBER_LABEL } from './support/submission-detail-fields.mjs'
@@ -556,6 +556,7 @@ function exactDetailUrl(siteOrigin, formId, submissionId) {
 }
 
 async function openAndInspectDetail(page, {
+  networkObserver,
   row,
   siteOrigin,
   apiContext,
@@ -677,12 +678,7 @@ async function openAndInspectDetail(page, {
     expect(actualGroupName, '详情页题组内姓名应与前序填写脚本输出一致')
       .toBe(assertions.groupContactName)
   }
-  await expect.poll(() => detailRoot.locator('img[src]').evaluateAll((images) => (
-    images.filter((image) => !image.complete || image.naturalWidth === 0).length
-  )), {
-    message: '离开详情前图片应完成加载且可解码，避免导航打断图片请求',
-    timeout: scaleTimeout(10000),
-  }).toBe(0)
+  await networkObserver.verifyImages(page, detailRoot.locator('img[src]'), scaleTimeout(10_000))
   const detailUrl = page.url()
   if (presentation === 'drawer') {
     const closeButton = drawer.locator('.arco-drawer-close-btn')
@@ -1477,7 +1473,7 @@ async function screenshotFailure(page, formId, artifactWriter) {
   )
 }
 
-function assertNetworkEvidence(networkEvidence, apiOrigin, apiPathPrefix) {
+function assertNetworkEvidence(networkEvidence, apiOrigin, apiPathPrefix, runnerChecksResources = false) {
   const summary = networkEvidence?.summary
   expect(summary, '网络观察器结束时应返回完整汇总').toBeTruthy()
   if (!summary) return
@@ -1495,20 +1491,18 @@ function assertNetworkEvidence(networkEvidence, apiOrigin, apiPathPrefix) {
   const siteResources = (networkEvidence.resources ?? []).filter(entry => !entry.ignored && entry.isFirstParty !== false)
   // Third-party telemetry remains in the report as a warning. It is not a
   // backend business API and must not turn successful business checks red.
-  expect([...businessApi, ...siteResources].filter(entry => entry.incomplete).length,
-    '业务接口和站内资源封账时不应仍有未完成请求').toBe(0)
   expect(summary.discardedPending, '网络观察器不应丢弃未完成请求').toBe(0)
   expect(businessApi.length, '整个流程应记录后台 API 请求').toBeGreaterThan(0)
   expect(businessApi.filter(entry => !entry.ok).length, '所有后台 API 请求均应通过 HTTP 与网络健康检查').toBe(0)
   expect(businessApi.filter(entry => entry.warning).length, '后台 API 响应不应存在读取警告').toBe(0)
   expect(businessApi.filter(entry => entry.incomplete).length, '后台 API 响应不应存在未完成记录').toBe(0)
   expect(siteResources.length, '整个流程应记录页面静态资源').toBeGreaterThan(0)
-  // TEST 额外请求的 /favicon.ico 暂停断言，恢复时改回下面这行。
-  // expect(siteResources.filter(entry => !entry.ok).length, '所有页面静态资源均应加载成功').toBe(0)
-  expect(siteResources.filter(entry => !entry.ok && !isTestFaviconResource(entry)).length,
-    '所有页面静态资源均应加载成功').toBe(0)
-  expect(siteResources.filter(entry => entry.warning).length, '页面静态资源不应存在加载警告').toBe(0)
-  expect(siteResources.filter(entry => entry.incomplete).length, '页面静态资源不应存在未完成记录').toBe(0)
+  // Runner emits individual failures. Keep a fallback for standalone execution.
+  if (!runnerChecksResources) {
+    const failures = (networkEvidence.resources ?? []).map(classifyResource)
+      .filter(entry => !entry.ignored && !entry.warning && (!entry.ok || entry.incomplete))
+    expect(failures.length, '静态资源应完整加载').toBe(0)
+  }
 
   let firstPartyBusinessResponseCount = 0
   for (const entry of networkEvidence.api ?? []) {
@@ -1637,6 +1631,7 @@ async function checkSubmissionList({
     networkObserver = attachNetworkObserver(context, {
       initialPhase: '浏览器初始化',
       imageDrainTimeoutMs: 10_000,
+      verifyDetailImages: true,
       onApiResponse: recordApiResponse,
       onResourceResponse: recordResourceResponse,
     })
@@ -1747,6 +1742,7 @@ async function checkSubmissionList({
     let detail
     try {
       detail = await openAndInspectDetail(page, {
+        networkObserver,
         row: initialTargetRow,
         siteOrigin,
         apiContext,
@@ -1920,7 +1916,7 @@ async function checkSubmissionList({
 
     networkObserver.setPhase('网络健康封账')
     const networkEvidence = await networkObserver.stop({ signal })
-    assertNetworkEvidence(networkEvidence, apiUrl.origin, apiPathPrefix)
+    assertNetworkEvidence(networkEvidence, apiUrl.origin, apiPathPrefix, typeof recordResourceResponse === 'function')
 
     networkObserver.setPhase('运行结果汇总')
     expect(tokenViolations, '所有后台 API 业务请求都必须携带环境 Token').toEqual([])

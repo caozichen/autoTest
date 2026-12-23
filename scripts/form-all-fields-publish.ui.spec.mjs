@@ -1154,7 +1154,12 @@ function assertOnlySavedImageReferencesChanged(draftBeforeSave, current, storedI
   flowExpect(originalImage.upload_id, '保存前应引用本次上传头图').toBe(headerUploadId)
   for (const key of ['id', 'path']) {
     flowExpect(storedImage[key], '已保存头图应含正式文件标识和路径').toBeTruthy()
-    flowExpect(currentImage[key], '设计器中的头图应与独立回读一致').toBe(storedImage[key])
+    // 独立回读可能先看到异步转码后的路径，文件 ID 和完整路径主体仍须一致。
+    const allowed = [currentImage[key]]
+    if (key === 'path' && currentImage.path?.endsWith('.png')) {
+      allowed.push(currentImage.path.slice(0, -4) + '.webp')
+    }
+    flowExpect(allowed, '设计器中的头图应与独立回读一致').toContain(storedImage[key])
   }
   // The designer compares its pre-upload snapshot to the persisted image reference.
   delete originalImage.upload_id

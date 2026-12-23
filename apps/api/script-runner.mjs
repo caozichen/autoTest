@@ -1,6 +1,8 @@
 import { withEnvironmentTimeouts } from '../../scripts/support/environment-timeouts.mjs'
 import { withRequestRetry } from '../../scripts/support/business-request-retry.mjs'
-import { isTestFaviconResource, publicOriginForSite } from '../../shared/form-environment.mjs'
+import { classifyResource } from '../../scripts/support/image-health.mjs'
+import { publicOriginForSite } from '../../shared/form-environment.mjs'
+import { environmentTimeoutMs } from '../../shared/environment-timeout.mjs'
 import { randomUUID } from 'node:crypto'
 
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
@@ -193,8 +195,7 @@ export function registeredRunContext(payload, config) {
   // Validate the saved standard before applying the execution-only environment multiplier.
   const context = validateRunRequest({ ...payload, timeoutMs: config.timeoutMs })
   const environmentCode = typeof payload.context?.environmentCode === 'string' ? payload.context.environmentCode : ''
-  const timeoutMultiplier = /hk/i.test(environmentCode) ? 3 : 1
-  return { ...context, environmentCode, timeoutMs: context.timeoutMs * timeoutMultiplier }
+  return { ...context, environmentCode, timeoutMs: environmentTimeoutMs(context.timeoutMs, environmentCode) }
 }
 
 export async function validateRegisteredRunRequest(payload, options = {}) {
@@ -487,6 +488,7 @@ function createNetworkHealthAccumulator(groupKey, {
 } = {}) {
   const failures = []
   const passedGroups = new Map()
+  const failedImages = new Set()
   let omittedFailures = 0
   return {
     failures,
@@ -499,6 +501,11 @@ function createNetworkHealthAccumulator(groupKey, {
       if (record.ignored) return
       if (record.warning) return
       if (!record.ok) {
+        if (record.resourceType === 'image') {
+          const key = JSON.stringify([record.phase, record.pageUrl, record.url])
+          if (failedImages.has(key)) return
+          failedImages.add(key)
+        }
         const failure = {
           phase: record.phase,
           method: record.method,
@@ -751,7 +758,7 @@ export async function executeRegisteredScript(payload, {
   }
   const recordNetworkResponse = (response, kind) => {
     try {
-      const record = normalizeNetworkRecord(response, {
+      const record = normalizeNetworkRecord(kind === 'resource' && response ? classifyResource(response) : response, {
         kind,
         origins: firstPartyOrigins,
         secrets,
@@ -760,20 +767,15 @@ export async function executeRegisteredScript(payload, {
       const capture = kind === 'api' ? apiCapture : resourceCapture
       const health = kind === 'api' ? apiHealth : resourceHealth
       capture.add(record)
-      if (kind === 'resource' && isTestFaviconResource(record)) {
-        // TEST 已内嵌站点图标。暂时注释额外 /favicon.ico 请求的资源健康断言。
-        // health.add(record)
-      } else {
-        health.add(record)
-      }
+      health.add(record)
       if (record.warning) {
-        const category = kind === 'api' ? '接口' : '资源'
+        const category = kind === 'api' ? '接口响应采集不完整' : '资源加载告警'
         const target = kind === 'api'
           ? `${record.method} ${record.url}`
           : `${record.method} ${record.resourceType} ${record.url}`
         if (networkFailureLogCount < MAX_NETWORK_FAILURE_LOGS) {
           networkFailureLogCount += 1
-          logger('warning', `${category}响应采集不完整：[${record.phase}] ${target}`, {
+          logger('warning', `${category}：[${record.phase}] ${target}`, {
             phase: record.phase,
             method: record.method,
             ...(kind === 'resource' ? { resourceType: record.resourceType } : {}),

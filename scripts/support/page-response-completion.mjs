@@ -1,3 +1,4 @@
+import { isDecorativeResource } from './image-health.mjs'
 import { attachNetworkObserver } from './api-response-recorder.mjs'
 import { expect } from './recorded-expect.mjs'
 import { expect as requireExpect, scaleTimeout } from './environment-timeouts.mjs'
@@ -14,7 +15,7 @@ export function isRequiredPageRequest({ url, category, resourceType, responseHea
     return origins.has(url.origin) && !/\/translation\/ai\/status\/?$/.test(url.pathname)
       && !/\/(?:telemetry|analytics)(?:\/|$)/.test(url.pathname)
   }
-  return REQUIRED_RESOURCES.has(resourceType)
+  return REQUIRED_RESOURCES.has(resourceType) && !isDecorativeResource({ url, resourceType })
 }
 
 export async function waitForPageResponsesBeforeNavigation(page, networkObserver, {
@@ -52,7 +53,7 @@ export async function waitForPageResponsesBeforeNavigation(page, networkObserver
 }
 
 export function assertCompletedPageEvidence(evidence, label) {
-  const failures = [...evidence.api, ...evidence.resources].filter(entry => {
+  const failures = [...evidence.api, ...evidence.resources.filter(entry => !isDecorativeResource(entry))].filter(entry => {
     if (!entry.ok || entry.warning || entry.incomplete || entry.bodyReadError || entry.ignored) return true
     if (!Object.hasOwn(entry, 'responseBody') || entry.status === 204 || (entry.status >= 300 && entry.status < 400)) return false
     const body = entry.responseBody

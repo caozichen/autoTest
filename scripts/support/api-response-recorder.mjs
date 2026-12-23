@@ -1,3 +1,4 @@
+import { classifyResource, createImageChecks } from './image-health.mjs'
 import { scaleTimeout } from './environment-timeouts.mjs'
 import { readResponseText } from './navigation-response-body.mjs'
 const MAX_BODY_CHARACTERS = 100_000
@@ -270,8 +271,8 @@ function summarizeEntries(entries) {
       return summary
     }
     summary.total += 1
-    if (!entry.ok) summary.failed += 1
-    else if (entry.warning) summary.warnings += 1
+    if (entry.warning) summary.warnings += 1
+    else if (!entry.ok) summary.failed += 1
     else summary.succeeded += 1
     if (entry.incomplete) summary.incomplete += 1
     return summary
@@ -312,6 +313,7 @@ export function attachNetworkObserver(target, {
     hongKongMs: HONG_KONG_RESPONSE_DRAIN_TIMEOUT_MS,
   }),
   imageDrainTimeoutMs = responseDrainTimeoutMs,
+  verifyDetailImages = false,
   initialPhase = DEFAULT_NETWORK_PHASE,
   includeApi = true,
   includeResources = true,
@@ -336,6 +338,7 @@ export function attachNetworkObserver(target, {
   const attachedDocumentPages = new Map()
   const api = []
   const resources = []
+  const imageChecks = verifyDetailImages ? createImageChecks() : null
   let phase = normalizePhase(initialPhase)
   let stopping = false
   let stopped = false
@@ -401,7 +404,7 @@ export function attachNetworkObserver(target, {
     }
   }
 
-  const emit = (category, entry) => {
+  const publish = (category, entry) => {
     if (category === 'api') {
       api.push(entry)
       invokeSubscriber(onApiResponse, entry)
@@ -410,6 +413,14 @@ export function attachNetworkObserver(target, {
       invokeSubscriber(onResourceResponse, entry)
     }
     invokeSubscriber(onNetworkEntry, { category, ...entry })
+  }
+
+  const emit = (category, entry) => {
+    if (category === 'resource') {
+      entry = classifyResource(entry)
+      if (imageChecks?.defer(entry)) return
+    }
+    publish(category, entry)
   }
 
   const applyDiagnostics = (entry, diagnostics) => {
@@ -1015,12 +1026,13 @@ export function attachNetworkObserver(target, {
             const url = element.currentSrc || element.src || element.href
             if (!url) return
             const tagName = element.tagName || 'RESOURCE'
+            const inline = tagName === 'IMG' && /^(?:data|blob):/i.test(url)
             report({
               kind: 'resource',
-              url: String(url),
+              url: inline ? globalThis.location.href + '#inline-image' : String(url),
               tagName: String(tagName),
               pageUrl: globalThis.location?.href || '',
-              message: `资源加载失败: ${tagName} ${url}`,
+              message: inline ? '内嵌图片无法解码' : `资源加载失败: ${tagName} ${url}`,
             })
           } catch {
             // 个别 DOM 节点无法读取时忽略该条证据。
@@ -1186,6 +1198,7 @@ export function attachNetworkObserver(target, {
           incomplete: true,
         }, state.diagnostics))
       }
+      imageChecks?.flush(entry => publish('resource', entry))
       stopped = true
       const sealedAt = new Date()
       return {
@@ -1207,6 +1220,9 @@ export function attachNetworkObserver(target, {
 
   return {
     ready,
+    ...(imageChecks ? {
+      verifyImages: (page, images, timeoutMs) => imageChecks.verify(page, images, phase, timeoutMs),
+    } : {}),
     setPhase,
     stop,
     waitForIdle: ({ timeoutMs = responseDrainTimeoutMs, quietMs = 0, signal, shouldWaitFor } = {}) => waitUntilIdle(

@@ -43,7 +43,12 @@ export function assertAuditTemplates(templates) {
     const hkWording = role === 'admin' ? /反饋核准|待核准/ : /反饋核准未通過|未能獲核准|未能通過.*核准/
     for (const key of ['subject', 'body']) {
       const text = String(email?.[key] ?? '')
-      expect(text, `${role} 的 ${event} 默认邮件 ${key} 应使用反馈核准文案`).toMatch(traditional ? hkWording : wording)
+      // 系统模板迁移期间允许新旧文案共存，旧文案按角色及字段限定。
+      const legacy = role === 'admin'
+        ? { subject: /【审核提醒】有新的审核信息待处理/, body: /有新的审核信息待处理，点击链接查看/ }
+        : { subject: /\{\{表单名称\[form\.title\]\}\}未能核准通过$/, body: /您未能通过\{\{表单名称\[form\.title\]\}\}的核准/ }
+      const accepted = traditional ? hkWording : new RegExp(`${wording.source}|${legacy[key].source}`, 'i')
+      expect(text, `${role} 的 ${event} 默认邮件 ${key} 应使用反馈核准文案`).toMatch(accepted)
       expect(text, `${event} 的 ${key} 应保留表单名称变量`).toContain('[form.title]')
     }
     if (role === 'admin') {

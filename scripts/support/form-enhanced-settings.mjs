@@ -6,6 +6,8 @@ import { OPTION_SCORES } from './form-scoring.mjs'
 const CHOICE_TYPES = ['radio', 'checkbox', 'select']
 const OPTION_QUANTITY = 9
 const CONFIRM = /^(确认|確認|确定|確定|Confirm)$/i
+const RESULT_QUERY = /^(结果查询|結果查詢|Result lookup)$/i
+const RESULT_QUERY_UNAVAILABLE = /^(?:当前机构未开通|當前機構未開通|目前機構未開通)\s*[「『“]?\s*(?:表单结果查询|表單結果查詢)\s*[（(]\s*(?:短信|簡訊|短訊)\s*[）)]\s*[」』”]?[。.！!]?$/
 
 function rootItem(items, type) {
   const matches = items.filter(item => item.type_code === type && !item.group_code && item.item_kind !== 'system')
@@ -124,13 +126,33 @@ export function assertChoiceEnhancementPersistence(items, choices, label = '选�
 export function assertEnhancedSettingsPersistence(form, enhancements, label = '增强设置独立回读') {
   for (const [key, actual] of [
     ['resultDisplay', form?.ext_config?.result_display],
-    ['resultQuery', form?.ext_config?.result_query],
     ['viewQrcode', form?.notification_config?.submission_view_qrcode],
   ]) expect(actual, `${label} ${key}`).toEqual(enhancements[key])
+  if (!enhancements.resultQuerySkipReason) {
+    expect(form?.ext_config?.result_query, `${label} resultQuery`).toEqual(enhancements.resultQuery)
+  }
+}
+
+function sectionFor(page, title) {
+  return page.locator('section').filter({ has: page.getByRole('switch', { name: title }) }).last()
+}
+
+export async function waitForResultQueryAccess(section) {
+  const toggle = section.getByRole('switch', { name: RESULT_QUERY })
+  const notice = section.getByText(RESULT_QUERY_UNAVAILABLE)
+  let access
+  await flowExpect.poll(async () => {
+    access = undefined
+    if (!await toggle.isVisible()) return false
+    if (await toggle.isEnabled()) access = { enabled: true }
+    else if (await notice.isVisible()) access = { enabled: false, reason: (await notice.innerText()).trim() }
+    return Boolean(access)
+  }, { message: '结果查询开关应可用，或在禁用时明确提示机构未开通表单结果查询（短信）' }).toBe(true)
+  return access
 }
 
 async function editSection(page, title, editLabel) {
-  const section = page.locator('section').filter({ has: page.getByRole('switch', { name: title }) }).last()
+  const section = sectionFor(page, title)
   const toggle = section.getByRole('switch', { name: title })
   const wasEnabled = await toggle.getAttribute('aria-checked') === 'true'
     || await toggle.getAttribute('data-state') === 'checked'
@@ -151,20 +173,14 @@ async function saveSection({ page, formId, inspectBusinessResponse }, section, l
   return response.request().postDataJSON()
 }
 
-export async function configureEnhancedMessageSettings(args) {
-  const { page, items, choices, readForm, logger } = args
-  const display = await editSection(page, /^(结果自动显示|結果自動顯示|Automatic results)$/i, /^(编辑结果显示设置|編輯結果顯示設定|Edit result display settings)$/i)
-  for (const name of [/^(投票前|Before voting)$/i, /^(投票后|投票後|After voting)$/i, /^(百分比|Percentage)$/i, /^(票数|票數|Votes)$/i,
-    /^(单项选择|單項選擇|Single choice)$/i, /^(多项选择|多項選擇|Multiple choice)$/i, /^(下拉选择|下拉選擇|Dropdown)$/i, /^(默认展开|預設展開|Expanded by default)$/i]) {
-    await setChecked(display.getByRole('checkbox', { name }), true, String(name))
+async function configureResultQuery(args) {
+  const { page, items, readForm, logger } = args
+  const access = await waitForResultQueryAccess(sectionFor(page, RESULT_QUERY))
+  if (!access.enabled) {
+    logger('warning', '结果查询未覆盖，继续配置提交记录二维码', { reason: access.reason })
+    return { resultQuerySkipReason: access.reason }
   }
-  const displayPayload = await saveSection(args, display, '保存结果自动显示')
-  const resultDisplay = { enabled: 1, timings: ['before', 'after'], formats: ['percentage', 'count'],
-    types: CHOICE_TYPES, collapsed: 2 }
-  flowExpect(displayPayload.ext_config?.result_display, 'UI 保存参数必须包含完整结果展示设置').toEqual(resultDisplay)
-  expect((await readForm()).ext_config?.result_display, '结果展示保存后独立回读').toEqual(resultDisplay)
-
-  const query = await editSection(page, /^(结果查询|結果查詢|Result lookup)$/i, /^(编辑结果查询|編輯結果查詢|Edit result lookup)$/i)
+  const query = await editSection(page, RESULT_QUERY, /^(编辑结果查询|編輯結果查詢|Edit result lookup)$/i)
   await setChecked(query.getByRole('radio', { name: /^(字段查询|欄位查詢|Search by fields)$/i }), true, '字段查询方式')
   const conditionItems = ['username', 'email'].map(type => rootItem(items, type))
   const resultItems = ['radio', 'checkbox'].map(type => rootItem(items, type))
@@ -185,7 +201,23 @@ export async function configureEnhancedMessageSettings(args) {
     condition_item_keys: conditionItems.map(item => item.item_key), result_item_keys: resultItems.map(item => item.item_key),
     page_content: `<p>${body}</p>` })
   expect((await readForm()).ext_config?.result_query, '结果查询保存后独立回读').toEqual(resultQuery)
+  return { resultQuery }
+}
 
+export async function configureEnhancedMessageSettings(args) {
+  const { page, choices, readForm, logger } = args
+  const display = await editSection(page, /^(结果自动显示|結果自動顯示|Automatic results)$/i, /^(编辑结果显示设置|編輯結果顯示設定|Edit result display settings)$/i)
+  for (const name of [/^(投票前|Before voting)$/i, /^(投票后|投票後|After voting)$/i, /^(百分比|Percentage)$/i, /^(票数|票數|Votes)$/i,
+    /^(单项选择|單項選擇|Single choice)$/i, /^(多项选择|多項選擇|Multiple choice)$/i, /^(下拉选择|下拉選擇|Dropdown)$/i, /^(默认展开|預設展開|Expanded by default)$/i]) {
+    await setChecked(display.getByRole('checkbox', { name }), true, String(name))
+  }
+  const displayPayload = await saveSection(args, display, '保存结果自动显示')
+  const resultDisplay = { enabled: 1, timings: ['before', 'after'], formats: ['percentage', 'count'],
+    types: CHOICE_TYPES, collapsed: 2 }
+  flowExpect(displayPayload.ext_config?.result_display, 'UI 保存参数必须包含完整结果展示设置').toEqual(resultDisplay)
+  expect((await readForm()).ext_config?.result_display, '结果展示保存后独立回读').toEqual(resultDisplay)
+
+  const querySettings = await configureResultQuery(args)
   const qr = await editSection(page, /^(提交记录二维码|提交記錄二維碼|填报查看凭证|填報查看憑證|Submission QR code)$/i,
     /^(编辑提交记录二维码|編輯提交記錄二維碼|编辑填报查看凭证|編輯填報查看憑證|Edit submission QR code)$/i)
   const viewQrcode = { enabled: 1, title: '{{form_title}}－填报凭证', body: '请保存二维码，在三天内查看本次填报详情。', validity_days: 3 }
@@ -194,8 +226,10 @@ export async function configureEnhancedMessageSettings(args) {
   await qr.locator('#submission-view-days').fill('3')
   const qrPayload = await saveSection(args, qr, '保存提交记录二维码', /^(保存设置|儲存設定|Save settings)$/i)
   flowExpect(qrPayload.notification_config?.submission_view_qrcode, 'UI 保存二维码三天有效期及自定义文案').toEqual(viewQrcode)
-  const enhancements = { resultDisplay, resultQuery, viewQrcode, choices }
+  const enhancements = { resultDisplay, ...querySettings, viewQrcode, choices }
   assertEnhancedSettingsPersistence(await readForm(), enhancements)
-  logger('success', '结果展示、姓名邮箱查询和三天二维码已在原表单设置页保存并独立回读')
+  logger('success', querySettings.resultQuerySkipReason
+    ? '结果展示和三天二维码已保存并独立回读'
+    : '结果展示、姓名邮箱查询和三天二维码已在原表单设置页保存并独立回读')
   return enhancements
 }

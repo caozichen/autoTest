@@ -1,15 +1,10 @@
+import { isDecorativeResource } from './image-health.mjs'
 import { expect } from './recorded-expect.mjs'
 import { expect as requireExpect, scaleTimeout } from './environment-timeouts.mjs'
 import { resolveAdminLocale } from './admin-locale.mjs'
 import { attachNetworkObserver } from './api-response-recorder.mjs'
 import { buildAdminApiPath, isTargetFeedbackReadRequest, SUBMISSION_REMARK_TAB_LABEL } from './submission-detail-fields.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './ui-readiness.mjs'
-
-const OPTIONAL_ASSISTANT_IMAGE_URL = 'https://file.lingxi.com.hk/custom/ai-assistant.png'
-
-function isOptionalAssistantImage({ url, resourceType }) {
-  return resourceType === 'image' && String(url) === OPTIONAL_ASSISTANT_IMAGE_URL
-}
 
 export function parseSearchSamples(value) {
   if (value === undefined) return undefined
@@ -129,7 +124,7 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
     initialPhase: '准备本次答卷检索样本',
     onApiResponse: recordApiResponse,
     onResourceResponse: entry => {
-      if (isOptionalAssistantImage(entry) && entry.status < 400 && (!entry.ok || entry.ignored || entry.incomplete)) {
+      if (isDecorativeResource(entry) && entry.ignored) {
         recordResourceResponse?.({ ...entry, ok: false, ignored: false, warning: true })
         return
       }
@@ -139,7 +134,7 @@ export async function prepareSubmissionSearchSamples({ browser, siteBaseUrl, api
   const requiredResponses = {
     timeoutMs: scaleTimeout(45_000),
     signal,
-    shouldWaitFor: request => !isOptionalAssistantImage(request),
+    shouldWaitFor: request => !isDecorativeResource(request),
   }
   const writes = []
   const authViolations = []

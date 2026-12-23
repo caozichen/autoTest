@@ -49,6 +49,11 @@ function selectedExecution(pipelineId: string): PipelineExecutionSnapshot | unde
   return activeExecutions.value.find(execution => execution.pipelineId === pipelineId
     && (!execution.environment?.id || execution.environment.id === selectedEnvironmentId.value))
 }
+function executionProgress(execution: PipelineExecutionSnapshot): string {
+  const index = execution.currentScriptId ? execution.scriptIds.indexOf(execution.currentScriptId) : -1
+  return index < 0 ? '—' : `第 ${index + 1} 步`
+}
+
 function executionStepLabel(execution: PipelineExecutionSnapshot): string {
   if (execution.currentScriptId) return scriptById.value.get(execution.currentScriptId)?.name ?? execution.currentScriptId
   return { login: '登录中', saving: '保存结果中', recovering: '恢复状态中', submitting: '提交中' }[execution.phase ?? ''] ?? '执行中'
@@ -334,6 +339,7 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) window.clearInterval(ref
           <span role="columnheader">配置名称</span>
           <span role="columnheader">运行环境</span>
           <span role="columnheader">当前步骤</span>
+          <span role="columnheader">进度</span>
           <span role="columnheader">操作</span>
         </div>
         <div v-for="execution in activeExecutions" :key="execution.id" class="active-execution" role="row">
@@ -347,6 +353,7 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) window.clearInterval(ref
             <span class="active-execution__status-dot" aria-hidden="true"></span>
             <span class="active-execution__step-name" :title="executionStepLabel(execution)">{{ executionStepLabel(execution) }}</span>
           </div>
+          <div class="active-execution__progress" role="cell">{{ executionProgress(execution) }}</div>
           <div class="active-execution__actions" role="cell">
             <el-button size="small" type="primary" plain :icon="Document" @click="router.push('/runs')">运行记录</el-button>
             <el-button size="small" type="danger" plain :icon="VideoPause" :loading="stoppingPipelineIds.has(execution.id)" @click="confirmStopExecution(execution)">停止此批次</el-button>
@@ -538,7 +545,7 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) window.clearInterval(ref
 .active-executions__columns,
 .active-execution {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) minmax(210px, 1fr) minmax(170px, 1.2fr) 240px;
+  grid-template-columns: minmax(160px, 1fr) minmax(210px, 1fr) minmax(170px, 1fr) 76px 240px;
   align-items: center;
   gap: 20px;
   padding: 12px 20px;
@@ -604,11 +611,11 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) window.clearInterval(ref
   font-size: var(--font-sm);
 }
 
-@container active-batches (max-width: 940px) {
+@container active-batches (max-width: 980px) {
   .active-executions__columns { display: none; }
   .active-execution {
-    grid-template-columns: minmax(0, 1fr) 240px;
-    grid-template-areas: 'name environment' 'step actions';
+    grid-template-columns: minmax(0, 1fr) 76px 240px;
+    grid-template-areas: 'name name environment' 'step progress actions';
     gap: 12px 20px;
     padding-block: 16px;
   }
@@ -616,6 +623,7 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) window.clearInterval(ref
   .active-execution__name { grid-area: name; }
   .active-execution__environment { grid-area: environment; justify-self: end; }
   .active-execution__step { grid-area: step; }
+  .active-execution__progress { grid-area: progress; }
   .active-execution__actions { grid-area: actions; }
 }
 
@@ -623,7 +631,7 @@ onBeforeUnmount(() => { if (refreshTimer !== undefined) window.clearInterval(ref
   .active-executions__heading { padding-inline: 16px; }
   .active-execution {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'name' 'environment' 'step' 'actions';
+    grid-template-areas: 'name' 'environment' 'step' 'progress' 'actions';
     padding-inline: 16px;
   }
   .active-execution__environment { justify-self: start; }

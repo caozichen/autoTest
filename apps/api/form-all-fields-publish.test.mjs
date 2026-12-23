@@ -77,6 +77,16 @@ test('only persisted references for the newly uploaded header and choice images 
   const check = (payload, header = stored, upload = uploadId, items = savedItems) =>
     assertOnlySavedImageReferencesChanged(draft, payload, header, upload, items)
   check(current)
+  const convertedHeader = { ...stored, path: 'files/header.webp' }
+  check(current, convertedHeader)
+  for (const path of ['other/header.webp', 'files/other.webp', 'files/header.jpg', 'files/header.webp?x']) {
+    assert.throws(() => check(current, { ...stored, path }), /头图/)
+  }
+  assert.throws(() => check(current, { ...convertedHeader, id: 'other' }), /头图/)
+  const convertedHeaderDraft = structuredClone(current)
+  convertedHeaderDraft.configPayload.theme_config.header_image.image = convertedHeader
+  check(convertedHeaderDraft, convertedHeader)
+  assert.throws(() => check(convertedHeaderDraft, stored), /头图/)
 
   const convertedItems = structuredClone(savedItems)
   const convertedUrl = 'https://files.test/files/a.webp'

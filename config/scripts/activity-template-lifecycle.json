@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "id": "activity-template-lifecycle",
+  "name": "活动模板与生命周期管理",
+  "description": "承接香港版活动发布结果，核对模板保存、排序、编辑、套用、配置继承、发布、并发编辑、历史版本恢复与撤销、报名开关、复制和数据隔离。仅删除本次模板和复制草稿，归档本次套用的新活动。",
+  "directory": "scripts",
+  "entryFile": "activity-template-lifecycle.ui.spec.mjs",
+  "timeoutMs": 900000,
+  "enabled": true,
+  "inputParameters": [],
+  "responseVariableBindings": [
+    {
+      "id": "activity-template-lifecycle-result",
+      "variableName": "ACTIVITY_LIFECYCLE_CONTRACT",
+      "responsePath": "lifecycleContract",
+      "secret": false
+    }
+  ],
+  "tags": [
+    "Playwright",
+    "UI",
+    "Headless Chrome",
+    "表单活动",
+    "活动模板与生命周期管理",
+    "P0"
+  ],
+  "createdAt": "2026-12-22T07:14:34.617Z",
+  "updatedAt": "2026-12-22T07:14:34.617Z"
+}

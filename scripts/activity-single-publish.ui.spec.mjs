@@ -677,7 +677,7 @@ async function checkDraft(read, formId, activityId, sample, design, settings, bl
   return activityCode
 }
 
-async function publishActivity(page, formId, revisionNo, logger, locale) {
+export async function publishActivity(page, formId, revisionNo, logger, locale) {
   const publishButton = page.getByRole('button', { name: /^(发布|發[佈布]|Publish)$/i })
   const approval = page.getByRole('button', { name: PUBLISH_APPROVAL_BUTTON })
   if (!await publishButton.isVisible() && await approval.isVisible()) {

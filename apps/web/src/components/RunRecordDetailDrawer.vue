@@ -57,7 +57,7 @@ interface ResourceResponseView extends ScriptResourceResponse {
 }
 
 type ResponseCategory = 'api' | 'resources'
-type ResourceOutcomeFilter = 'all' | 'failed' | 'passed'
+type ResourceOutcomeFilter = 'all' | 'failed' | 'passed' | 'warning'
 
 const PAGE_SIZES = [10, 20, 50]
 const SCREENSHOT_REVEAL_TIMEOUT_MS = 15_000
@@ -196,6 +196,8 @@ const resourceTypes = computed(() => [...new Set(resourceResponses.value.map((re
 const filteredResourceResponses = computed(() => resourceResponses.value.filter((response) => {
   const matchesType = resourceTypeFilter.value === 'all' || response.resourceType === resourceTypeFilter.value
   if (!matchesType) return false
+  if (resourceOutcomeFilter.value === 'warning') return response.warning
+  if (response.warning) return resourceOutcomeFilter.value === 'all'
   if (resourceOutcomeFilter.value === 'failed') return !response.ok
   if (resourceOutcomeFilter.value === 'passed') return response.ok
   return true
@@ -204,9 +206,11 @@ const pagedResourceResponses = computed(() => {
   const start = (resourcePage.value - 1) * resourcePageSize.value
   return filteredResourceResponses.value.slice(start, start + resourcePageSize.value)
 })
-const successfulResourceResponseCount = computed(() => resourceResponses.value.filter((response) => response.ok).length)
-const failedResourceResponseCount = computed(() => resourceResponses.value.filter((response) => !response.ok).length)
+const successfulResourceResponseCount = computed(() => resourceResponses.value.filter((response) => !response.warning && response.ok).length)
+const failedResourceResponseCount = computed(() => resourceResponses.value.filter((response) => !response.warning && !response.ok).length)
+const warningResourceResponseCount = computed(() => resourceResponses.value.filter(response => response.warning).length)
 const resourceFilterLabel = computed(() => {
+  if (resourceOutcomeFilter.value === 'warning') return '告警'
   if (resourceOutcomeFilter.value === 'failed') return '失败'
   if (resourceOutcomeFilter.value === 'passed') return '通过'
   return '全部'
@@ -592,6 +596,7 @@ function apiStatusLabel(response: ApiResponseView): string {
 }
 
 function resourceStatusType(response: ResourceResponseView): 'success' | 'warning' | 'danger' | 'info' {
+  if (response.warning) return 'warning'
   if (response.status === 0 && response.ok) return 'info'
   if (response.ok) return 'success'
   return 'danger'
@@ -840,6 +845,7 @@ function failureStageLabel(stage: RunRecord['failureStage']): string {
                     <span>结果</span>
                     <select v-model="resourceOutcomeFilter" aria-label="筛选资源加载结果">
                       <option value="failed">失败（{{ failedResourceResponseCount }}）</option>
+                      <option value="warning">告警（{{ warningResourceResponseCount }}）</option>
                       <option value="passed">通过（{{ successfulResourceResponseCount }}）</option>
                       <option value="all">全部（{{ resourceResponses.length }}）</option>
                     </select>
@@ -868,7 +874,7 @@ function failureStageLabel(stage: RunRecord['failureStage']): string {
                   v-for="response in pagedResourceResponses"
                   :key="response.key"
                   class="resource-response-row"
-                  :class="{ 'is-failed': !response.ok }"
+                  :class="{ 'is-failed': !response.ok && !response.warning }"
                   role="row"
                 >
                   <div role="cell">
@@ -893,7 +899,7 @@ function failureStageLabel(stage: RunRecord['failureStage']): string {
                   </div>
                   <div role="cell">
                     <el-tag :type="resourceStatusType(response)" size="small" effect="plain">
-                      {{ response.status || 'NO RESPONSE' }}
+                      {{ response.status || 'NO RESPONSE' }}{{ response.warning ? ' · 告警' : '' }}
                     </el-tag>
                   </div>
                   <div class="resource-response-row__duration" role="cell">

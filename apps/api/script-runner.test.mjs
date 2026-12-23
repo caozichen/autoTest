@@ -1292,3 +1292,33 @@ test('stops immediately on runtime exceptions and does not execute later work', 
   assert.equal(laterWorkExecuted, false)
   assert.equal(result.assertions.length, 1)
 })
+
+test('optional icons and recovered images warn, repeated critical failures keep evidence but assert once per phase', async () => {
+  const run = critical => executeRegisteredScript(validRunPayload(), {
+    loadScript: async () => ({
+      run: async ({ recordResourceResponse }) => {
+        const failed = { resourceType: 'image', phase: '详情', status: 0, ok: false, error: 'connection closed' }
+        recordResourceResponse({ ...failed, url: 'https://file.lingxi.com.hk/custom/ai-assistant.png',
+          status: 200, incomplete: true, failureKind: 'timeout' })
+        recordResourceResponse({ ...failed, url: 'https://example.test/favicon.ico?v=1' })
+        recordResourceResponse({ ...failed, url: 'https://example.test/recovered.png', warning: true })
+        if (critical) {
+          for (const phase of ['详情', '详情', '刷新']) {
+            recordResourceResponse({ ...failed, phase, url: 'https://example.test/custom/ai-assistant.png' })
+          }
+          recordResourceResponse({ ...failed, resourceType: 'script', url: 'https://example.test/app.js' })
+        }
+        return { completed: true }
+      },
+    }),
+  })
+  const clean = await run(false)
+  assert.equal(clean.ok, true)
+  assert.equal(clean.networkSummary.resources.warnings, 3)
+  assert.equal(clean.networkSummary.resources.failed, 0)
+  const broken = await run(true)
+  assert.equal(broken.status, 'partial')
+  assert.equal(broken.resourceResponses.length, 7)
+  assert.equal(broken.networkSummary.resources.failed, 4)
+  assert.equal(broken.assertions.filter(a => a.status === 'failed').length, 3)
+})

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createChoiceEnhancementContract, assertChoiceEnhancementPersistence,
-  assertEnhancedSettingsPersistence } from '../../scripts/support/form-enhanced-settings.mjs'
+  assertEnhancedSettingsPersistence, waitForResultQueryAccess } from '../../scripts/support/form-enhanced-settings.mjs'
 import { runWithAssertionRecorder } from '../../scripts/support/recorded-expect.mjs'
 import { expectedSubmissionScore, assertSubmissionScore } from '../../scripts/support/form-scoring.mjs'
 import { assertSortedRows } from '../../scripts/support/submission-management-enhancements.mjs'
@@ -101,4 +101,38 @@ test('message configuration readback rejects lost query restrictions and changed
     const changed = structuredClone(form); mutate(changed)
     assert.equal((await failures(() => assertEnhancedSettingsPersistence(changed, enhancements))).length, 1)
   }
+})
+
+function resultQuerySection({ isEnabled, notice, noticeVisible = true }) {
+  return {
+    getByRole: () => ({ isVisible: async () => true, isEnabled }),
+    getByText: pattern => ({
+      isVisible: async () => noticeVisible && pattern.test(notice),
+      innerText: async () => notice,
+    }),
+  }
+}
+
+test('result query is skipped only when the disabled switch has a visible non-entitlement notice', async () => {
+  const notice = '当前机构未开通「表单结果查询（短信）」。'
+  assert.deepEqual(await waitForResultQueryAccess(resultQuerySection({ isEnabled: async () => false, notice })),
+    { enabled: false, reason: notice })
+  assert.deepEqual(await waitForResultQueryAccess(resultQuerySection({ isEnabled: async () => true, notice })),
+    { enabled: true })
+
+  for (const state of [{ notice: '保存中，请稍后' }, { notice, noticeVisible: false }]) {
+    let checks = 0
+    assert.deepEqual(await waitForResultQueryAccess(resultQuerySection({ ...state, isEnabled: async () => ++checks > 1 })),
+      { enabled: true })
+  }
+})
+
+test('explicit query skip still enforces result display and QR readback', async () => {
+  const enhancements = { resultQuerySkipReason: '机构未开通', resultDisplay: { enabled: 1 }, viewQrcode: { validity_days: 3 } }
+  const form = { ext_config: { result_display: { enabled: 1 }, result_query: { enabled: 2 } },
+    notification_config: { submission_view_qrcode: { validity_days: 3 } } }
+  assert.equal((await failures(() => assertEnhancedSettingsPersistence(form, enhancements))).length, 0)
+  form.ext_config.result_display.enabled = 2
+  form.notification_config.submission_view_qrcode.validity_days = 30
+  assert.equal((await failures(() => assertEnhancedSettingsPersistence(form, enhancements))).length, 2)
 })

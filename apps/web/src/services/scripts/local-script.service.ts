@@ -1,4 +1,5 @@
 import { formatDateTime as formatUpdatedAt } from '@/utils/date-time'
+import { environmentTimeoutMs } from '../../../../../shared/environment-timeout.mjs'
 import {
   MAX_SCRIPT_TIMEOUT_MS,
   MIN_SCRIPT_TIMEOUT_MS,
@@ -691,7 +692,7 @@ export class LocalScriptService implements ScriptService {
         } = { active: true, controller: null }
         let lastLiveProgressAt = 0
         let runObserved = false
-        const runDeadlineMs = script.timeoutMs * (/hk/i.test(context.environmentCode ?? '') ? 3 : 1) + this.runRequestGraceMs
+        const runDeadlineMs = environmentTimeoutMs(script.timeoutMs, context.environmentCode) + this.runRequestGraceMs
         const runDeadlineAt = Date.now() + runDeadlineMs
         const effectiveVariables = {
           ...scriptInputParameterDefaults(script.inputParameters),

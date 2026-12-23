@@ -18,7 +18,7 @@ test('login preserves body, business rules, environment isolation and HK timeout
       return { code: 0, data: { token: 'fixture-token', type: 'Token' } }
     })
     assert.deepEqual(result, { token: 'fixture-token', scheme: 'Token' })
-    assert.equal(options.timeoutMs, code === 'HK_PROD' ? 150 : 50)
+    assert.equal(options.timeoutMs, code === 'HK_PROD' ? 75 : 50)
     assert.deepEqual(JSON.parse(options.body), { mobile: 'fixture' })
   }
 })

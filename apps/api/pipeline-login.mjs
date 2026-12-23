@@ -1,6 +1,7 @@
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { valueAtPath } from './pipeline-values.mjs'
+import { environmentTimeoutMs } from '../../shared/environment-timeout.mjs'
 
 export function httpUrl(value, label) {
   let url
@@ -89,7 +90,7 @@ export async function authenticatePipeline(environment, session, signal, request
   if (loginUrl.origin !== apiUrl.origin) throw new Error('登录地址必须与 API 同源')
   const response = await request(loginUrl, {
     method: auth.method, body: JSON.stringify(JSON.parse(auth.requestBody)),
-    timeoutMs: auth.timeoutMs * (/hk/i.test(environment.code) ? 3 : 1), signal,
+    timeoutMs: environmentTimeoutMs(auth.timeoutMs, environment.code), signal,
     ignoreHTTPSErrors: environment.ignoreHTTPSErrors ?? apiUrl.hostname === 'lx.admin.lingxi.tech',
   })
   if (signal.aborted) throw new Error('认证已取消')

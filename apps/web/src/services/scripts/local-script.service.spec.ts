@@ -485,6 +485,28 @@ describe('LocalScriptService', () => {
     expect(JSON.parse(String(request?.body))).not.toHaveProperty('timeoutMs')
   })
 
+  it.each([['HK_PROD', 480_000], ['TEST', 330_000], ['CN_PROD', 330_000]] as const)(
+    'scales only the saved timeout for %s and adds unscaled request grace', async (environmentCode, deadline) => {
+      const timer = vi.spyOn(globalThis, 'setTimeout')
+      try {
+        const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => terminalAssertionFailure())
+        const service = createService(fetcher)
+        await service.run(['form-contact-publish'], {
+          environmentId: 'env-testing', environmentCode,
+          siteBaseUrl: 'https://example.test/', apiBaseUrl: 'https://example.test/api',
+          ignoreHTTPSErrors: false, variables: {}, authorizationOrigin: 'https://example.test', extraHTTPHeaders: {},
+        })
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), deadline)
+        const post = fetcher.mock.calls.find(([, init]) => init?.method === 'POST')
+        const payload = JSON.parse(String(post?.[1]?.body))
+        expect(payload.context.environmentCode).toBe(environmentCode)
+        expect(payload).not.toHaveProperty('timeoutMs')
+      } finally {
+        timer.mockRestore()
+      }
+    },
+  )
+
   it('uses a terminal failed GET snapshot when the POST request never settles', async () => {
     const postResponse = deferred<Response>()
     const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {

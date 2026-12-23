@@ -68,3 +68,58 @@ test('Chrome keeps fetched static JSON as resource evidence across language navi
   assert.equal(result.summary.api.warnings, 0)
   for (const path of [regionPath, missingPath, businessPath]) assert.equal(requests.get(path), 1)
 })
+
+test('detail retries on the original image, keeps failed attempts and isolates later phases', async t => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const context = await browser.newContext()
+  const reports = []
+  const observer = attachNetworkObserver(context, {
+    initialPhase: '原详情', verifyDetailImages: true, onResourceResponse: entry => reports.push(entry),
+  })
+  await observer.ready
+  const page = await context.newPage()
+  const attempts = new Map()
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="3" height="4"/>'
+  await page.route('**/*', route => {
+    const { pathname, search } = new URL(route.request().url())
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html',
+      body: '<img src="/retry.png?sig=original"><img src="/down.png"><img src="https://file.lingxi.com.hk/custom/ai-assistant.png">' })
+    const count = 1 + (attempts.get(pathname + search) || 0)
+    attempts.set(pathname + search, count)
+    if ((pathname === '/retry.png' && count >= 2) || count >= 4) {
+      return route.fulfill({ contentType: 'image/svg+xml', body: svg })
+    }
+    return route.abort('connectionclosed')
+  })
+  await page.goto('https://fixture.test/')
+  await observer.verifyImages(page, page.locator('img'), 3000)
+  assert.equal(attempts.get('/retry.png?sig=original'), 2)
+  assert.equal(attempts.get('/down.png'), 3)
+  assert.equal(attempts.get('/custom/ai-assistant.png'), 1)
+  observer.setPhase('后续页面')
+  await page.evaluate(() => { const img = document.images[1]; img.src = img.src; return img.decode() })
+  const evidence = await observer.stop()
+  assert.equal(evidence.resources.length, reports.length)
+  const failed = path => reports.filter(x => x.url.includes(path) && !x.ok)
+  assert.ok(failed('/retry.png').some(x => x.warning && x.error.includes('已恢复')))
+  assert.ok(failed('/custom/ai-assistant.png').some(x => x.warning))
+  assert.ok(failed('/down.png').some(x => !x.warning && x.phase === '原详情'))
+})
+
+test('detail validation retains broken inline images without exposing their contents', async t => {
+  const browser = await launchGoogleChrome()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html',
+    body: '<img src="data:image/png;base64,brokenInlinePayload">' }))
+  const observer = attachNetworkObserver(page, { verifyDetailImages: true })
+  await observer.ready
+  await page.goto('https://fixture.test/')
+  await observer.verifyImages(page, page.locator('img'), 1000)
+  const { resources } = await observer.stop()
+  const failed = resources.filter(x => !x.ok && !x.warning)
+  assert.equal(failed.length, 1)
+  assert.match(failed[0].error, /无法解码/)
+  assert.doesNotMatch(JSON.stringify(failed), /brokenInlinePayload/)
+})
