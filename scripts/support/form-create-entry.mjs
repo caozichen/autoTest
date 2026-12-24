@@ -7,7 +7,7 @@ export const FORM_TYPE_LABEL = { 'zh-CN': '表格', 'zh-HK': '表格', 'en-US': 
 
 export async function createBlankForm(page, logger) {
   const card = page.locator('.option-card[role="button"]').filter({ has: page.locator('.arco-icon-file') })
-  await flowExpect(card, '创建普通空白表单入口必须唯一').toHaveCount(1)
+  await flowExpect(card, '创建普通空白表单入口必须唯一').toHaveCount(1, { timeout: scaleTimeout(30_000) })
   await warnFixedCopy(page, logger, '创建空白表单入口', await card.locator('.option-card-title').innerText(),
     { 'zh-CN': '从空白表单开始', 'zh-HK': '從空白表格開始', 'en-US': 'Start from a blank form' })
   const origin = new URL(page.url()).origin

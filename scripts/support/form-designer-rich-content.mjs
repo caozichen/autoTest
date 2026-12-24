@@ -1,4 +1,4 @@
-import { expect as check } from './environment-timeouts.mjs'
+import { expect as check, scaleTimeout } from './environment-timeouts.mjs'
 import { clickWhenReady } from './ui-readiness.mjs'
 
 const attachmentName = '报名说明.txt'
@@ -100,7 +100,7 @@ async function createVideoSample(page) {
   return { name: 'form-introduction.mp4', mimeType: 'video/mp4', buffer: Buffer.from(bytes) }
 }
 
-export async function addDesignerMedia(page, editor) {
+export async function addDesignerMedia(page, editor, { networkObserver, signal } = {}) {
   await editor.press('ControlOrMeta+End')
   await editor.press('Enter')
   await editor.press('Enter')
@@ -126,6 +126,14 @@ export async function addDesignerMedia(page, editor) {
     await check(node, `${label}应使用上传完成后的地址`).toHaveAttribute(attr, /^https?:\/\//)
     media[key] = await node.getAttribute(attr)
     if (key === 'video') {
+      // Don't mutate the editor while Chrome is fetching the inserted clip.
+      if (networkObserver) {
+        const complete = await networkObserver.waitForIdle({
+          signal, quietMs: 500, timeoutMs: scaleTimeout(45_000),
+          shouldWaitFor: request => request.resourceType === 'media' && request.url.href === media.video,
+        })
+        check(complete, '插入附件前应完成正文视频的网络请求').toBe(true)
+      }
       // ProseMirror selects the inserted atom. Create a following text block
       // before inserting an attachment so its selection cannot replace the video.
       await editor.press('ArrowRight')

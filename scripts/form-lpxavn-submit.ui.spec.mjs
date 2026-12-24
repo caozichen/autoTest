@@ -1565,7 +1565,7 @@ async function drawSignature(page, card, logger) {
   const confirmButton = dialog.locator('button.fb-text-white')
   await expect(confirmButton, '签名弹窗应唯一显示主确认按钮').toHaveCount(1)
   await clickWhenReady(confirmButton)
-  await expect(dialog, '确认并上传签名后弹窗应关闭').toBeHidden({ timeout: scaleTimeout(ACTION_TIMEOUT_MS) })
+  await expect(dialog, '确认并上传签名后弹窗应关闭').toBeHidden({ timeout: scaleTimeout(UPLOAD_TIMEOUT_MS) })
   await expect(card.locator('.fb-signature-filled-surface'), '签名题应回显签名结果').toBeVisible()
   logger('success', '手写签名已通过画布完成并上传')
 }
@@ -1619,7 +1619,10 @@ export async function fillPublishedPages({
   })
   // Finish the old document's API bodies and images before intentionally
   // replacing it. A quick reload can otherwise strand Chrome network events.
-  const initialNetworkComplete = await waitForPageResponsesBeforeNavigation(page, networkObserver, { origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS), signal, logger })
+  const initialNetworkComplete = await waitForPageResponsesBeforeNavigation(page, networkObserver, {
+    origins: [publicOrigin, new URL(apiBaseUrl).origin], timeoutMs: scaleTimeout(NAVIGATION_TIMEOUT_MS),
+    waitForMp4: true, signal, logger,
+  })
   flowExpect(initialNetworkComplete, '空表校验后，公开页接口或资源必须加载完成后才能重新加载及继续提报').toBe(true)
   logger('info', '公开页接口和资源已加载完成，准备重新加载以清除空表校验状态')
   setAttemptPhase('第 1 页重新加载')

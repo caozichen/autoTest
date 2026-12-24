@@ -20,7 +20,7 @@ export function isRequiredPageRequest({ url, category, resourceType, responseHea
 
 export async function waitForPageResponsesBeforeNavigation(page, networkObserver, {
   origins, signal, timeoutMs = scaleTimeout(45_000), logger = () => undefined,
-  quietMs = 500,
+  quietMs = 500, waitForMp4 = false,
 } = {}) {
   const allowedOrigins = new Set(origins)
   const completed = await networkObserver.waitForIdle({
@@ -34,6 +34,8 @@ export async function waitForPageResponsesBeforeNavigation(page, networkObserver
       if (candidate.resourceType === 'eventsource' || candidate.resourceType === 'websocket'
         || /text\/event-stream/i.test(candidate.responseHeaders?.['content-type'] ?? '')) return false
       if (isRequiredPageRequest(candidate, allowedOrigins)) return true
+      // A reload can strand the short sample video's pending range request.
+      if (waitForMp4 && candidate.resourceType === 'media' && /\.mp4$/i.test(candidate.url.pathname)) return true
       // Static fetches need their terminal event, not an API response body.
       if (candidate.category === 'resource' && ['fetch', 'xhr'].includes(candidate.resourceType)) return true
       // A poll can schedule workspace/prompt reads after its body is processed.

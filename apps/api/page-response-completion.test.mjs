@@ -3,7 +3,21 @@ import test from 'node:test'
 import { createServer } from 'node:http'
 import { launchGoogleChrome } from '../../scripts/support/google-chrome.mjs'
 import { attachNetworkObserver } from '../../scripts/support/api-response-recorder.mjs'
-import { createPageCompletionTracker, isRequiredPageRequest } from '../../scripts/support/page-response-completion.mjs'
+import { createPageCompletionTracker, isRequiredPageRequest, waitForPageResponsesBeforeNavigation } from '../../scripts/support/page-response-completion.mjs'
+
+test('public reload waits for the current MP4 range, but not another page or live stream', async () => {
+  const page = {}
+  const media = { resourceType: 'media', category: 'resource', url: new URL('https://cdn.test/sample.mp4?a=1'),
+    request: { frame: () => ({ page: () => page }) } }
+  const observer = { waitForIdle: async ({ shouldWaitFor }) => {
+    assert.equal(shouldWaitFor(media), true)
+    assert.equal(shouldWaitFor({ ...media, superseded: true }), false)
+    assert.equal(shouldWaitFor({ ...media, request: { frame: () => ({ page: () => ({}) }) } }), false)
+    assert.equal(shouldWaitFor({ ...media, url: new URL('https://cdn.test/live.m3u8') }), false)
+    return false
+  } }
+  assert.equal(await waitForPageResponsesBeforeNavigation(page, observer, { origins: [], waitForMp4: true }), false)
+})
 
 async function fixture(t, { body = JSON.stringify({ code: 0, data: {} }), hang = false, background = false } = {}) {
   const timers = new Set()

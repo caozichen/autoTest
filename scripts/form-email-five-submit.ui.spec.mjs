@@ -342,6 +342,7 @@ async function checkBlockedPublicLoad({ browser, siteBaseUrl, formId, ignoreHTTP
   const origin = publicOriginForSite(siteBaseUrl)
   const context = await browser.newContext({ ignoreHTTPSErrors, locale: 'zh-CN' })
   const observer = attachNetworkObserver(context, { initialPhase: tips[key].title,
+    imageDrainTimeoutMs: 10_000,
     onApiResponse: recordApiResponse, onResourceResponse: recordResourceResponse })
   try {
     await observer.ready

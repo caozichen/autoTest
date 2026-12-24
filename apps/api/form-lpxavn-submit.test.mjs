@@ -1028,7 +1028,7 @@ test('requires the result API to match this POST identity and credential without
   await assert.rejects(() => assertSubmissionResultRead(response(data, 30001), expected), /业务码必须为 0/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission: { ...data.submission, id: 'other' } }), expected), /本次提交的提报/)
   await assert.rejects(() => assertSubmissionResultRead(response(data, 0, 'bad-token'), expected), /本次提交签发/)
-  await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status: 'pending_approval' }), expected), /业务状态必须为成功/)
+  await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status: 'pending_approval' }), expected), /提交结果业务状态应匹配当前场景/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, submission_status_text: '错误状态说明' }), expected), /与本次提交一致/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, show_submission_status_text: 2 }), expected), /与本次提交一致/)
   await assert.rejects(() => assertSubmissionResultRead(response({ ...data, show_submission_status_text: null }), expected), /有效的系统反馈提示语开关/)

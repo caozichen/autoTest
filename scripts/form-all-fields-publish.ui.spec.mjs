@@ -7,6 +7,7 @@ import { getFormListRecords } from './support/form-list-response.mjs'
 import { observeFormEditTokens } from './support/form-edit-token-observer.mjs'
 import { resolveAdminLocale, warnFixedCopy } from './support/admin-locale.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './support/ui-readiness.mjs'
+import { designerSwitch } from './support/designer-switch.mjs'
 import { waitForDesignerReady } from './support/form-designer-ready.mjs'
 import { openFormSettingsMenu, openFormSettingsStep } from './support/form-navigation.mjs'
 import { expect as flowExpect, scaleTimeout } from './support/environment-timeouts.mjs'
@@ -271,7 +272,7 @@ async function isSwitchChecked(switchControl) {
 async function ensurePropertySwitchChecked(page, label, assertionLabel = label) {
   const editor = propertyLabel(page, label)
   await expect(editor, `${assertionLabel}设置应唯一存在`).toHaveCount(1)
-  const switchControl = editor.getByRole('switch')
+  const switchControl = designerSwitch(page, label)
   await expect(switchControl, `${assertionLabel}开关应可见`).toBeVisible()
   if (!await isSwitchChecked(switchControl)) {
     await clickWhenReady(switchControl)
@@ -690,11 +691,10 @@ async function ensureFieldRequired(page, type, logger, field = fieldLocator(page
   await expect(field, `${label}题应唯一存在`).toHaveCount(1)
   await clickWhenReady(field)
 
-  const requiredEditor = page
-    .locator('.fb-edit-aside label')
-    .filter({ hasText: /是否必填|^\s*Required\s*$/i })
+  const requiredLabel = /是否必填|^\s*Required\s*$/i
+  const requiredEditor = propertyLabel(page, requiredLabel)
   await expect(requiredEditor, `${label}题应提供唯一的“是否必填”设置`).toHaveCount(1)
-  const requiredSwitch = requiredEditor.getByRole('switch')
+  const requiredSwitch = designerSwitch(page, requiredLabel)
   await expect(requiredSwitch, `${label}题的必填开关应可见`).toBeVisible()
   if (!await isSwitchChecked(requiredSwitch)) {
     await clickWhenReady(requiredSwitch)
@@ -754,7 +754,7 @@ async function assertFieldStructure(page, logger, activity) {
   })
 }
 
-async function configureFormIntroduction(page, title, logger, subtitle = FORM_SUBTITLE) {
+async function configureFormIntroduction(page, title, logger, subtitle = FORM_SUBTITLE, mediaOptions) {
   const titleEditor = page.locator('h1 .editable-div[contenteditable="true"]').first()
   await expect(titleEditor, '表单标题编辑区应可见').toBeVisible()
   await titleEditor.fill(title)
@@ -774,7 +774,7 @@ async function configureFormIntroduction(page, title, logger, subtitle = FORM_SU
   await setDesignerFonts(page)
   await checkDesignerLength(page, contentEditor, 1000, '顶部说明')
   await fillRichTextList(page, contentEditor)
-  const media = await addDesignerMedia(page, contentEditor)
+  const media = await addDesignerMedia(page, contentEditor, mediaOptions)
   logger('success', '表单标题、纯文本描述和富文本内容已填写')
   return media
 }
@@ -1229,7 +1229,7 @@ async function ensureIgnoreStrategyInSettings(page, logger) {
 
 export async function designAllFields({
   page, formId, title, subtitle, inputTitle, imagePath, today, endDate, logger, environmentCode, activity = false,
-  configureGroup = addContactFieldsToGroup,
+  configureGroup = addContactFieldsToGroup, networkObserver, signal,
 }) {
   for (const type of CONTACT_PRESET_TYPES) {
     await ensureFieldRequired(page, type, logger)
@@ -1257,7 +1257,7 @@ export async function designAllFields({
 
   await assertFieldStructure(page, logger, activity)
 
-  const richContent = await configureFormIntroduction(page, title, logger, subtitle)
+  const richContent = await configureFormIntroduction(page, title, logger, subtitle, { networkObserver, signal })
   await configureFirstPageFields(page, logger)
   const radioOptionUploadIds = await configureSecondPageFields(
     page,
@@ -1397,7 +1397,7 @@ export async function run({
     await prepareContactFields(page, logger)
 
     const { richContent, radioOptionUploadIds } = await designAllFields({
-      page, formId, title, imagePath, today, endDate, logger, environmentCode,
+      page, formId, title, imagePath, today, endDate, logger, environmentCode, networkObserver, signal,
     })
     const headerUploadId = await uploadHeaderImageAndApplyTheme(page, imagePath, logger)
 

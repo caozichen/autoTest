@@ -134,7 +134,12 @@ export async function checkSubmissionReadState({ siteBaseUrl, apiBaseUrl, enviro
       .toEqual([[controlSubmissionId, false]])
 
     const endpoint = submissionEndpoint(api, formId)
-    const initialPages = await Promise.all([1, 2].map(number => readList(context.request, endpoint, number, false, headers)))
+    // Keep the two independent page reads on the same warm connection when possible.
+    const readBothPages = async () => [
+      await readList(context.request, endpoint, 1, false, headers),
+      await readList(context.request, endpoint, 2, false, headers),
+    ]
+    const initialPages = await readBothPages()
     flowExpect(initialPages[1].list, '专项表单应有第二页反馈').toHaveLength(2)
     const originalRows = initialPages.flatMap(result => result.list)
     flowExpect(originalRows.map(record => String(record.id)).sort(), '标读前两页应正好包含本次生成的样本')
@@ -237,8 +242,7 @@ export async function checkSubmissionReadState({ siteBaseUrl, apiBaseUrl, enviro
     await expect(page.getByRole('button', { name: UNREAD_ONLY }), '全部反馈模式应可重新打开未读筛选').toBeVisible()
 
     observer.setPhase('独立验证标读持久化')
-    const after = (await Promise.all([1, 2].map(number => readList(context.request, endpoint, number, false, headers))))
-      .flatMap(result => result.list)
+    const after = (await readBothPages()).flatMap(result => result.list)
     expect(after.map(record => String(record.id)).sort(), '批量标读应保持两页反馈的 ID 集合').toEqual(submissionIds.slice().sort())
     expect(after.every(record => record.is_read === true), '批量标读应覆盖第二页和来源筛选外的反馈').toBe(true)
     expect(after.find(record => String(record.id) === oldestId)?.is_read, '最早生成的反馈应标为已读').toBe(true)
@@ -278,18 +282,17 @@ export async function checkSubmissionReadState({ siteBaseUrl, apiBaseUrl, enviro
   } finally {
     try {
       await observer?.stop({ signal })
-      const fixtures = [fixture, controlFixture].filter(Boolean)
-      const results = await Promise.allSettled(fixtures.map(async sample => {
-        await sample.dispose()
-        logger('info', '反馈未读专项表单已归档', { formId: sample.formId })
-      }))
-      results.forEach((result, index) => {
-        if (result.status === 'rejected') {
-          logger('error', '反馈未读专项表单清理失败', { formId: fixtures[index].formId, error: result.reason.message })
+      let cleanupFailure
+      for (const sample of [fixture, controlFixture].filter(Boolean)) {
+        try {
+          await sample.dispose()
+          logger('info', '反馈未读专项表单已归档', { formId: sample.formId })
+        } catch (error) {
+          cleanupFailure ??= error
+          logger('error', '反馈未读专项表单清理失败', { formId: sample.formId, error: error.message })
         }
-      })
-      const cleanupFailure = results.find(result => result.status === 'rejected')
-      if (!failed && cleanupFailure) throw cleanupFailure.reason
+      }
+      if (!failed && cleanupFailure) throw cleanupFailure
     } finally {
       try {
         await fixtureRequest?.dispose()

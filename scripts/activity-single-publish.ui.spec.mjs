@@ -24,6 +24,7 @@ import { preserveMutationResponseBeforeNavigation, readResponseText } from './su
 import { expect } from './support/recorded-expect.mjs'
 import { resolveChannelFormUrl } from './support/submission-search-samples.mjs'
 import { clickWhenReady, observeUiReadiness, waitForUiReady } from './support/ui-readiness.mjs'
+import { designerSwitch } from './support/designer-switch.mjs'
 import {
   CONTACT_PRESET_TYPES, DEFAULT_HEADER_IMAGE_PATH, EXPECTED_SERVER_FIELD_SEQUENCE, REQUIRED_FIELD_TYPES,
   assertSavedPayloads, assertOnlySavedImageReferencesChanged, designAllFields, shanghaiDateParts, addLocalDays,
@@ -417,9 +418,7 @@ async function designRegistrationForm(page, formId, sample, { choiceImage, heade
   })
   if (!sample.collectGender) {
     await clickWhenReady(page.locator('.form-field[data-component-type="gender"][data-container-path=""]'))
-    const toggle = page.locator('.fb-edit-aside label').filter({
-      hasText: /是否收录联系人|是否收錄聯絡人|Collect contacts|Save to contacts/i,
-    }).getByRole('switch')
+    const toggle = designerSwitch(page, /是否收录联系人|是否收錄聯絡人|Collect contacts|Save to contacts/i)
     if (await toggle.isChecked()) await clickWhenReady(toggle)
     await flowExpect(toggle, '性别题应仅写入答卷').not.toBeChecked()
   }

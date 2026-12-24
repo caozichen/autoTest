@@ -160,6 +160,8 @@ export async function configureSubmissionQuota({ page, formId, content, inspectB
   assertSubmissionQuotaPersistence(savedParameters, content, '填报数量限制保存请求')
   assertSubmissionQuotaPersistence((await readForm()).submit_config?.submission_quota, content, '填报数量限制独立接口回读')
   await reloadSavedFormPage(page, { label: '填报数量限制保存后刷新回读' })
+  // The app shell can finish loading before the settings component mounts.
+  await flowExpect(toggle, '刷新后应加载填报数量限制设置').toBeVisible({ timeout: scaleTimeout(45_000) })
   await flowExpect(toggle, '刷新后数量限制开关应保持开启').toHaveAttribute('data-state', 'checked')
   await expect(container, '刷新后应显示完整已满提示').toContainText(content.message)
   await expect(container.getByText(String(content.quota), { exact: true }), '刷新后应显示上限 2').toBeVisible()

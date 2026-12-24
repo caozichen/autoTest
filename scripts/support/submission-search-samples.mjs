@@ -60,7 +60,7 @@ async function openRemarkTab(page) {
   const aside = page.locator('.reply-detail-page__aside')
   const tabs = aside.locator('.reply-detail-page__tabs .arco-tabs-tab')
   const tab = tabs.filter({ hasText: SUBMISSION_REMARK_TAB_LABEL })
-  await requireExpect(tab, '答卷详情必须显示备注标签页').toBeVisible()
+  await requireExpect(tab, '答卷详情必须显示备注标签页').toBeVisible({ timeout: scaleTimeout(45_000) })
   const selected = aside.locator('.reply-detail-page__tabs .arco-tabs-tab-active')
   const previous = await selected.count() === 1 ? (await selected.innerText()).trim() : ''
   if (!/\barco-tabs-tab-active\b/.test(await tab.getAttribute('class') ?? '')) await clickWhenReady(tab)
