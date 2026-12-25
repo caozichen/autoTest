@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { formatDateTime } from '@/utils/date-time'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   CircleCheck,
   Connection,
@@ -18,6 +18,7 @@ import { ElMessage } from 'element-plus'
 
 import EnvironmentEditorDialog from '@/components/EnvironmentEditorDialog.vue'
 import EnvironmentLoginResultDialog from '@/components/EnvironmentLoginResultDialog.vue'
+import EnvironmentSessionDialog from '@/components/EnvironmentSessionDialog.vue'
 import type { EnvironmentLoginResult, ResponseVariableBinding } from '@/domain/environment-login'
 import {
   cloneEnvironmentDraft,
@@ -27,6 +28,7 @@ import {
 import type { RuntimeVariable } from '@/domain/runtime-variable'
 import { services } from '@/services/container'
 import type { EnvironmentSession } from '@/services/environments/local-environment-session.service'
+import { recordEnvironmentLogin, type EnvironmentLoginStatus } from '@/services/environments/environment-login-status'
 import { applyResponseVariable as applyLoginResponseVariable } from '@/services/environments/apply-response-variable'
 
 const environments = ref<TestEnvironment[]>([])
@@ -39,6 +41,12 @@ const editorVisible = ref(false)
 const editorSaving = ref(false)
 const editingEnvironment = ref<TestEnvironment | null>(null)
 const sessions = ref<Record<string, EnvironmentSession | null>>({})
+const loginStatuses = ref(new Map<string, EnvironmentLoginStatus>())
+const loginStatusesState = ref<'loading' | 'loaded' | 'unavailable'>('loading')
+const tokenDialogVisible = ref(false)
+const tokenEnvironment = ref<TestEnvironment | null>(null)
+let statusRefreshTimer: number | undefined
+let statusRequestSequence = 0
 const loginTestingId = ref('')
 const loginResultVisible = ref(false)
 const loginResultEnvironment = ref<TestEnvironment | null>(null)
@@ -73,7 +81,7 @@ async function loadEnvironments(showSuccess = false): Promise<void> {
   loading.value = true
   try {
     environments.value = await services.environments.list()
-    await loadSessions()
+    await Promise.all([loadSessions(), loadLoginStatuses()])
     const lastPage = Math.max(1, Math.ceil(filteredEnvironments.value.length / pageSize.value))
     currentPage.value = Math.min(currentPage.value, lastPage)
     if (showSuccess) ElMessage.success('环境列表已刷新')
@@ -92,6 +100,27 @@ async function loadSessions(): Promise<void> {
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '登录态加载失败')
   }
+}
+
+async function loadLoginStatuses(): Promise<void> {
+  const sequence = ++statusRequestSequence
+  try {
+    const statuses = await services.environmentLoginStatuses.list()
+    if (sequence !== statusRequestSequence) return
+    loginStatuses.value = new Map(Object.entries(statuses))
+    loginStatusesState.value = 'loaded'
+  } catch {
+    if (sequence === statusRequestSequence) loginStatusesState.value = 'unavailable'
+  }
+}
+
+function refreshVisibleLoginStatuses(): void {
+  if (!document.hidden) void loadLoginStatuses()
+}
+
+function openTokenDialog(environment: TestEnvironment): void {
+  tokenEnvironment.value = environment
+  tokenDialogVisible.value = true
 }
 
 function openCreate(): void {
@@ -156,7 +185,9 @@ async function testLogin(environment: TestEnvironment): Promise<void> {
   appliedLoginVariable.value = null
   try {
     const reuse = environment.auth.strategy === 'reuse-session'
-    const result = await services.environmentLogin.login(environment, reuse ? await services.environmentSessions.get(environment) : undefined)
+    const result = await recordEnvironmentLogin(services.environmentLoginStatuses, environment.id, async () => (
+      services.environmentLogin.login(environment, reuse ? await services.environmentSessions.get(environment) : undefined)
+    ), result => result.businessSuccess)
     loginResult.value = result
     if (!reuse && result.businessSuccess) {
       appliedLoginVariable.value = applyRuntimeVariable({
@@ -186,6 +217,7 @@ async function testLogin(environment: TestEnvironment): Promise<void> {
     ElMessage.error(error instanceof Error ? error.message : '登录测试失败')
   } finally {
     loginTestingId.value = ''
+    void loadLoginStatuses()
   }
 }
 
@@ -248,7 +280,17 @@ function loginAccountLabel(environment: TestEnvironment): string {
   return environment.auth.mode === 'mobile-code' ? environment.auth.mobile : environment.auth.username
 }
 
-onMounted(() => loadEnvironments())
+onMounted(() => {
+  void loadEnvironments()
+  statusRefreshTimer = window.setInterval(refreshVisibleLoginStatuses, 5_000)
+  document.addEventListener('visibilitychange', refreshVisibleLoginStatuses)
+})
+
+onBeforeUnmount(() => {
+  statusRequestSequence += 1
+  window.clearInterval(statusRefreshTimer)
+  document.removeEventListener('visibilitychange', refreshVisibleLoginStatuses)
+})
 </script>
 
 <template>
@@ -296,7 +338,7 @@ onMounted(() => loadEnvironments())
       </div>
 
       <el-table v-loading="loading" :data="pagedEnvironments" row-key="id" class="environment-table" empty-text="暂无数据">
-        <el-table-column label="环境信息" min-width="300">
+        <el-table-column label="环境信息" min-width="260">
           <template #default="scope">
             <div class="environment-info">
               <span class="environment-info__mark" :class="{ 'environment-info__mark--active': scope.row.active }">{{ scope.row.code.slice(0, 2) }}</span>
@@ -307,21 +349,40 @@ onMounted(() => loadEnvironments())
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="服务与登录" min-width="350">
+        <el-table-column label="服务与登录" min-width="325">
           <template #default="scope">
             <div class="endpoint-info">
-              <code>{{ scope.row.apiBaseUrl }}</code>
+              <code :title="scope.row.apiBaseUrl">{{ scope.row.apiBaseUrl }}</code>
               <span v-if="scope.row.auth.strategy === 'reuse-session'">运行前校验登录态</span>
               <span v-else>{{ scope.row.auth.method }} {{ scope.row.auth.loginPath }}</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="登录与 Token" min-width="230">
+        <el-table-column label="登录与 Token" min-width="215">
           <template #default="scope">
             <div class="token-info">
               <strong>{{ loginModeLabel(scope.row) }} · {{ loginAccountLabel(scope.row) }}</strong>
               <span>{{ scope.row.auth.strategy === 'reuse-session' ? '有效性以业务服务校验为准' : scope.row.auth.tokenPath || '暂未配置 Token 提取路径' }}</span>
             </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="登录状态" width="200">
+          <template #default="{ row }">
+            <div v-if="loginStatuses.get(row.id)" class="login-status">
+              <div class="login-status__result">
+                <el-tag :type="loginStatuses.get(row.id)?.successful ? 'success' : 'danger'" size="small" effect="light">
+                  {{ loginStatuses.get(row.id)?.successful ? '登录成功' : '登录失败' }}
+                </el-tag>
+                <el-button
+                  v-if="loginStatuses.get(row.id)?.successful === false && row.auth.strategy === 'reuse-session'"
+                  type="primary" link size="small" aria-haspopup="dialog" @click="openTokenDialog(row)"
+                >更新 Token</el-button>
+              </div>
+              <span>{{ formatDateTime(loginStatuses.get(row.id)?.completedAt) }}</span>
+            </div>
+            <span v-else class="login-status__empty">
+              {{ loginStatusesState === 'loaded' ? '暂无记录' : loginStatusesState === 'loading' ? '加载中…' : '状态暂不可用' }}
+            </span>
           </template>
         </el-table-column>
         <el-table-column label="变量" width="100" align="center">
@@ -399,6 +460,13 @@ onMounted(() => loadEnvironments())
       :saving="editorSaving"
       @save="saveEnvironment"
       @session-changed="loadSessions"
+      @login-tested="loadLoginStatuses"
+    />
+    <EnvironmentSessionDialog
+      v-model="tokenDialogVisible"
+      :environment="tokenEnvironment"
+      @changed="loadSessions"
+      @login-tested="loadLoginStatuses"
     />
     <EnvironmentLoginResultDialog
       v-model="loginResultVisible"
@@ -688,6 +756,24 @@ onMounted(() => loadEnvironments())
   color: var(--color-text-secondary);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: var(--font-xs);
+}
+
+.login-status__result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.login-status > span,
+.login-status__empty {
+  color: var(--color-text-secondary);
+  font-size: var(--font-xs);
+}
+
+.login-status > span {
+  display: block;
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
 }
 
 .variable-count {

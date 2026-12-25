@@ -50,26 +50,39 @@ test('Chrome refresh/close/reopen preserves the entire pipeline and can stop it 
     runner.closeAllConnections(); await new Promise(resolve => runner.close(resolve))
     await rm(directory, { recursive: true, force: true })
   })
-  const context = await browser.newContext()
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } })
   await context.route('http://127.0.0.1:4310/**', async route => {
     const upstream = await route.fetch({ url: runnerUrl + new URL(route.request().url()).pathname,
       headers: { ...route.request().headers(), origin: WEB_ORIGIN } })
     await route.fulfill({ response: upstream, headers: { ...upstream.headers(), 'access-control-allow-origin': webUrl } })
+  })
+  await context.route('https://environment-fixture.test/api/check', async route => {
+    const headers = { 'access-control-allow-origin': webUrl, 'access-control-allow-headers': 'authorization' }
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers })
+    const valid = route.request().headers().authorization === 'Bearer refreshed-fixture-token'
+    await route.fulfill({ status: valid ? 200 : 401, headers, json: { code: valid ? 0 : 401 } })
   })
   await context.addInitScript(({ timestamp }) => {
     if (!location.protocol.startsWith('http')) return
     sessionStorage.setItem('autotest.session.v1', JSON.stringify({ token: 'fixture', expiresAt: Date.now() + 60000,
       user: { id: 'fixture-user', username: 'fixture' } }))
     localStorage.setItem('autotest.environments.v7', JSON.stringify([{ id: 'env-fixture', name: '本地模拟环境', code: 'TEST', description: '',
-      enabled: true, active: true, baseUrl: 'http://127.0.0.1:1', apiBaseUrl: 'http://127.0.0.1:1/api', updatedAt: timestamp,
-      variables: [], auth: { strategy: 'api-login', mode: 'mobile-code', method: 'POST', timeoutMs: 1000, loginPath: '/login', requestBody: '{}',
+      enabled: true, active: true, baseUrl: 'https://environment-fixture.test', apiBaseUrl: 'https://environment-fixture.test/api', updatedAt: timestamp,
+      variables: [], auth: { strategy: 'reuse-session', mode: 'mobile-code', method: 'POST', timeoutMs: 1000, loginPath: '/login', requestBody: '{}',
         username: '', password: '', mobile: '', verifyCode: '', successPath: 'code', successValue: '0',
-        tokenPath: 'data.token', tokenVariable: 'AUTH_TOKEN', tokenTypePath: 'data.type', tokenTypeFallback: 'Bearer' } }]))
+        tokenPath: 'data.token', tokenVariable: 'AUTH_TOKEN', tokenTypePath: 'data.type', tokenTypeFallback: 'Bearer',
+        sessionCheck: { method: 'GET', path: '/check', requestBody: '{}', successPath: 'code', successValue: '0', timeoutMs: 5000 } } }]))
+    localStorage.setItem('autotest.environment-session.v1.env-fixture', JSON.stringify({ environmentId: 'env-fixture',
+      siteUrl: 'https://environment-fixture.test', apiUrl: 'https://environment-fixture.test/api', token: 'old-fixture-token',
+      scheme: 'Bearer', accountLabel: '', savedAt: timestamp, expiresAt: null }))
     localStorage.setItem('autotest.automation-pipelines.v1', JSON.stringify([{ id: 'browser-pipeline', name: '页面关闭回归', description: '',
       createdAt: timestamp, updatedAt: timestamp, steps: ['first', 'second', 'third'].map(scriptId => ({ scriptId, parameterMappings: [] })) }]))
   }, { timestamp })
   let page = await context.newPage()
   const errors = []; page.on('pageerror', error => errors.push(error.message))
+  await page.goto(webUrl + '/environments')
+  await expect(page.getByRole('columnheader', { name: '登录状态', exact: true })).toBeVisible()
+  await expect(page.getByText('暂无记录', { exact: true })).toBeVisible()
   await page.goto(webUrl + '/automations')
   const run = () => page.getByRole('button', { name: '运行自动化配置', exact: true })
   const stop = () => page.getByRole('button', { name: '强制停止自动化配置', exact: true })
@@ -116,6 +129,33 @@ test('Chrome refresh/close/reopen preserves the entire pipeline and can stop it 
   await expect.poll(async () => (await records.list())[0]?.status).toBe('interrupted')
   await expect(scriptRuns.first()).toBeEnabled()
   assert.equal(calls.length, 6)
+
+  await page.goto(webUrl + '/environments')
+  const loginStatus = page.locator('.login-status')
+  const testLogin = page.getByRole('button', { name: '测试环境登录', exact: true })
+  const resultDialog = page.locator('.environment-login-result-dialog')
+  await expect(loginStatus).toContainText('登录成功')
+  await testLogin.click()
+  await expect(loginStatus).toContainText('登录失败')
+  await resultDialog.getByRole('button', { name: '关闭', exact: true }).click()
+  const updateToken = loginStatus.getByRole('button', { name: '更新 Token', exact: true })
+  await expect.poll(() => updateToken.evaluate(node => {
+    const box = node.getBoundingClientRect()
+    return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  })).toBe(true)
+  await updateToken.click()
+  const tokenDialog = page.getByRole('dialog', { name: '管理登录态 · 本地模拟环境' })
+  const tokenInput = tokenDialog.getByRole('textbox', { name: '已有登录态 Token' })
+  await expect(tokenInput).toHaveValue('Bearer old-fixture-token')
+  await tokenInput.fill('Bearer refreshed-fixture-token')
+  await tokenDialog.getByRole('button', { name: '保存登录态' }).click()
+  await expect(tokenDialog).not.toBeVisible()
+  await expect(loginStatus).toContainText('登录失败')
+  await testLogin.click()
+  await expect(loginStatus).toContainText('登录成功')
+  await expect(loginStatus.getByRole('button', { name: '更新 Token', exact: true })).toHaveCount(0)
+  await page.reload()
+  await expect(loginStatus).toContainText('登录成功')
   assert.deepEqual(errors, [])
 })
 

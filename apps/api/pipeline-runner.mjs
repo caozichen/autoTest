@@ -39,8 +39,8 @@ function buildRecord(id, pipeline, environment, configs, fingerprint) {
 }
 
 export class PipelineRunner {
-  constructor({ records, configs, executeStep, scriptBusy = () => false, pendingCancellation = () => null, login = authenticatePipeline }) {
-    Object.assign(this, { records, configs, executeStep, scriptBusy, pendingCancellation, login })
+  constructor({ records, configs, executeStep, scriptBusy = () => false, pendingCancellation = () => null, login = authenticatePipeline, recordLoginStatus }) {
+    Object.assign(this, { records, configs, executeStep, scriptBusy, pendingCancellation, login, recordLoginStatus })
     this.active = new Map()
     this.admission = Promise.resolve()
   }
@@ -133,17 +133,31 @@ export class PipelineRunner {
     })
     return { record, accepted: true }
   }
+  async recordAuthentication(signal, environmentId, successful) {
+    if (signal.aborted || !this.recordLoginStatus) return
+    try { await this.recordLoginStatus({ environmentId, successful, completedAt: Date.now() }) }
+    catch { console.warn('[runner] 环境登录状态保存失败') }
+  }
   async execute(execution, { pipeline, environment, session, configs, runtimeVariables }) {
     const secrets = [environment.auth.password, environment.auth.verifyCode, environment.auth.mobile, session?.token,
       ...environment.variables.filter(variable => variable.secret).map(variable => variable.value),
       ...runtimeVariables.filter(variable => variable.secret).map(variable => variable.value)].filter(Boolean)
     const sanitize = value => redactRunRecordResult(value, {}, secrets)
     let terminal = {}
+    const { signal } = execution.controller
     try {
-      if (execution.controller.signal.aborted) throw error('执行已取消')
-      const { token, scheme } = await this.login(environment, session, execution.controller.signal)
+      if (signal.aborted) throw error('执行已取消')
+      let authentication
+      try {
+        authentication = await this.login(environment, session, signal)
+      } catch (failure) {
+        await this.recordAuthentication(signal, environment.id, false)
+        throw failure
+      }
+      await this.recordAuthentication(signal, environment.id, true)
+      const { token, scheme } = authentication
       secrets.push(token, `${scheme} ${token}`)
-      if (execution.controller.signal.aborted) throw error('执行已取消')
+      if (signal.aborted) throw error('执行已取消')
       await this.records.appendRunnerLog(execution.id, { level: 'success', scope: 'login',
         message: environment.auth.strategy === 'reuse-session' ? 'Runner 当前环境登录态校验成功，已复用保存的 Token' : 'Runner 环境登录成功，已提取 Token' })
       const variables = Object.fromEntries(environment.variables.filter(variable => variable.enabled).map(variable => [variable.key, variable.value]))

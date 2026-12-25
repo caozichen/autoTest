@@ -10,6 +10,7 @@ import type { AutomationScript, ScriptRunContext, ScriptRunResult } from '@/doma
 import { authenticateEnvironment, authenticationSuccessMessage } from '@/services/environments/authenticate-environment'
 import type { EnvironmentSessionService } from '@/services/environments/local-environment-session.service'
 import type { EnvironmentLoginService } from '@/services/environments/environment-login-service'
+import type { EnvironmentLoginStatusService } from '@/services/environments/environment-login-status'
 import type { EnvironmentService } from '@/services/environments/environment-service'
 import type { RunRecordService } from '@/services/run-records/run-record-service'
 import { createRunScriptProgressDraft } from '@/services/run-records/script-run-progress'
@@ -47,6 +48,7 @@ export interface AutomationPipelineExecutionService {
 export interface AutomationPipelineExecutionDependencies {
   environments: EnvironmentService
   environmentLogin: EnvironmentLoginService
+  environmentLoginStatuses?: EnvironmentLoginStatusService
   environmentSessions?: EnvironmentSessionService
   runtimeVariables: RuntimeVariableService
   scripts: ScriptService

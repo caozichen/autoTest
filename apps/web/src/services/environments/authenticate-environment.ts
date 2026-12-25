@@ -3,10 +3,12 @@ import type { RuntimeVariable } from '@/domain/runtime-variable'
 import type { RuntimeVariableService } from '@/services/runtime-variables/runtime-variable-service'
 import { applyResponseVariable } from './apply-response-variable'
 import type { EnvironmentLoginService } from './environment-login-service'
+import { recordEnvironmentLogin, type EnvironmentLoginStatusService } from './environment-login-status'
 import type { EnvironmentSessionService } from './local-environment-session.service'
 
 interface AuthenticationDependencies {
   environmentLogin: EnvironmentLoginService
+  environmentLoginStatuses?: EnvironmentLoginStatusService
   environmentSessions?: EnvironmentSessionService
   runtimeVariables: RuntimeVariableService
 }
@@ -21,6 +23,17 @@ export async function authenticateEnvironment(
   environment: TestEnvironment,
   dependencies: AuthenticationDependencies,
   isCancelled: () => boolean = () => false,
+): Promise<RuntimeVariable | null> {
+  if (isCancelled()) return null
+  const token = await recordEnvironmentLogin(dependencies.environmentLoginStatuses, environment.id,
+    () => resolveRuntimeToken(environment, dependencies, isCancelled), result => result ? true : null, isCancelled)
+  return isCancelled() ? null : token
+}
+
+async function resolveRuntimeToken(
+  environment: TestEnvironment,
+  dependencies: AuthenticationDependencies,
+  isCancelled: () => boolean,
 ): Promise<RuntimeVariable | null> {
   if (environment.auth.strategy === 'reuse-session') {
     const session = await dependencies.environmentSessions?.get(environment)

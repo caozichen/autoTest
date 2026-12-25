@@ -6,11 +6,18 @@ import { LocalEnvironmentSessionService } from '@/services/environments/local-en
 import { ElMessage } from 'element-plus'
 import { defaultSessionCheck } from '@/domain/environment'
 import { LocalEnvironmentService } from '@/services/environments/local-environment.service'
+import type { EnvironmentLoginStatus } from '@/services/environments/environment-login-status'
+
+const statusFixtures = vi.hoisted(() => ({ statuses: {} as Record<string, EnvironmentLoginStatus> }))
 
 vi.mock('@/services/container', () => ({ services: {
   environmentSessions: new LocalEnvironmentSessionService(window.localStorage),
   environments: new LocalEnvironmentService(window.localStorage),
   environmentLogin: { login: vi.fn() },
+  environmentLoginStatuses: {
+    list: async () => ({ ...statusFixtures.statuses }),
+    save: async (id: string, status: EnvironmentLoginStatus) => { statusFixtures.statuses[id] = status },
+  },
 } }))
 import { services } from '@/services/container'
 import EnvironmentManagementView from '@/views/EnvironmentManagementView.vue'
@@ -28,6 +35,7 @@ afterEach(() => {
   app?.unmount()
   document.body.innerHTML = ''
   localStorage.clear()
+  statusFixtures.statuses = {}
   vi.restoreAllMocks()
 })
 
@@ -108,6 +116,42 @@ describe('environment authentication dialogs', () => {
     expect(document.body.textContent).toContain('当前登录态有效')
     expect(document.querySelector('.variable-extractor')).toBeNull()
     expect(document.querySelector('.environment-session-dialog')).toBeNull()
+    expect(statusFixtures.statuses[env.id]).toMatchObject({ successful: true, completedAt: expect.any(Number) })
+    expect(document.querySelector('.environment-table .login-status')?.textContent).toContain('登录成功')
+  })
+
+  it('offers the existing token dialog only for failed reused sessions and does not mark a save as a login', async () => {
+    const saved = (await services.environments.list())[0]!
+    const reuse = await services.environments.update(saved.id, { ...saved, auth: { ...saved.auth, strategy: 'reuse-session' } })
+    const normal = await services.environments.create({ ...saved, name: '普通登录环境', code: 'OTHER', auth: { ...saved.auth, strategy: 'login' } })
+    const failure = { successful: false, completedAt: Date.now() }
+    statusFixtures.statuses = { [reuse.id]: failure, [normal.id]: failure }
+    await services.environmentSessions.save(reuse, { token: 'old-token', accountLabel: '' })
+
+    const root = document.createElement('div')
+    document.body.append(root)
+    app = createApp(EnvironmentManagementView)
+    app.use(ElementPlus).mount(root)
+    await settle()
+    const results = [...root.querySelectorAll('.login-status')]
+    expect(results).toHaveLength(2)
+    expect(results.every(result => result.textContent?.includes('登录失败'))).toBe(true)
+    const updates = [...root.querySelectorAll<HTMLButtonElement>('.login-status button')]
+    expect(updates.map(button => button.textContent?.trim())).toEqual(['更新 Token'])
+    updates[0]!.click()
+    await settle()
+
+    const dialog = document.querySelector(`[role="dialog"][aria-label="管理登录态 · ${reuse.name}"]`)!
+    const token = dialog.querySelector<HTMLInputElement>('[aria-label="已有登录态 Token"]')!
+    expect(token.value).toBe('Bearer old-token')
+    token.value = 'Bearer new-token'
+    token.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    ;[...dialog.querySelectorAll('button')].find(button => button.textContent?.includes('保存登录态'))!.click()
+    await settle()
+    expect((await services.environmentSessions.get(reuse))?.token).toBe('new-token')
+    expect(statusFixtures.statuses[reuse.id]).toEqual(failure)
+    expect(root.querySelector('.login-status button')?.textContent).toContain('更新 Token')
   })
 
   it('tests the edited token in the session dialog before saving it', async () => {
@@ -147,6 +191,7 @@ describe('environment authentication dialogs', () => {
     expect(document.querySelector('.environment-login-result-dialog')?.textContent).toContain('当前登录态有效')
     expect((await services.environmentSessions.get(env))?.token).toBe('saved-token')
     expect(input.value).toBe('Bearer draft-token')
+    expect(statusFixtures.statuses[env.id]?.successful).toBe(true)
   })
 
   it('imports, restores the saved token as editable plain text, and clears a session', async () => {

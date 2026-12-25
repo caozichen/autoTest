@@ -16,6 +16,7 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
+import CopyRunBatchIdButton from '@/components/CopyRunBatchIdButton.vue'
 import RunRecordDetailDrawer from '@/components/RunRecordDetailDrawer.vue'
 import type { RunRecord, RunRecordStatus } from '@/domain/run-record'
 import { services } from '@/services/container'
@@ -403,18 +404,22 @@ onBeforeUnmount(() => {
       <el-table v-loading="loading" :data="pagedRecords" row-key="id" class="record-table" empty-text="暂无数据">
         <el-table-column label="批次" min-width="310">
           <template #default="scope">
-            <button
-              class="record-identity"
-              type="button"
-              :disabled="Boolean(detailLoadingId)"
-              :aria-busy="detailLoadingId === scope.row.id"
-              @click="openDetail(scope.row)"
-            >
-              <code>{{ scope.row.displayId }}</code>
+            <div class="record-identity">
+              <div class="record-identity__batch">
+                <button
+                  class="record-identity__open"
+                  type="button"
+                  :disabled="Boolean(detailLoadingId)"
+                  :aria-busy="detailLoadingId === scope.row.id"
+                  :aria-label="`查看批次 ${scope.row.displayId} 详情`"
+                  @click="openDetail(scope.row)"
+                ><code>{{ scope.row.displayId }}</code></button>
+                <CopyRunBatchIdButton class="record-identity__copy" :display-id="scope.row.displayId" />
+              </div>
               <strong>{{ scope.row.name }}</strong>
               <span v-if="scope.row.error">{{ scope.row.error }}</span>
               <span v-else>{{ scope.row.browser }} · 手动触发</span>
-            </button>
+            </div>
           </template>
         </el-table-column>
         <el-table-column label="运行环境" min-width="210">
@@ -792,14 +797,34 @@ onBeforeUnmount(() => {
 }
 
 .record-identity {
-  display: block;
-  width: 100%;
+  position: relative;
+}
+
+.record-identity__batch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.record-identity__open {
   min-width: 0;
   padding: 0;
   text-align: left;
   border: 0;
   background: transparent;
   cursor: pointer;
+}
+
+.record-identity__open::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  cursor: inherit;
+}
+
+.record-identity__copy {
+  position: relative;
+  z-index: 1;
 }
 
 .record-identity code,
@@ -832,11 +857,11 @@ onBeforeUnmount(() => {
   line-height: 18px;
 }
 
-.record-identity:hover strong {
+.record-identity:has(.record-identity__open:hover:not(:disabled)) strong {
   color: var(--color-primary-hover, #1d4ed8);
 }
 
-.record-identity:disabled {
+.record-identity__open:disabled {
   opacity: 0.7;
   cursor: wait;
 }

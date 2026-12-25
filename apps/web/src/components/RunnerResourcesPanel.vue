@@ -51,7 +51,7 @@ h2 { font-size: 17px; line-height: 26px; font-weight: 650; }
 .sample-time { margin: 10px 0 14px; }
 .resources-error, .group-unavailable { padding: 12px; color: #b45309; background: #fffbeb; border: 1px solid #fde68a; border-radius: 5px; font-size: 13px; line-height: 21px; }
 .resources-error { margin-bottom: 16px; }
-.resource-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
+.resource-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; gap: 16px; }
 .resource-group { min-width: 0; padding: 20px; border: 1px solid var(--color-border, #e5ebf3); border-radius: var(--radius-card, 6px); background: var(--color-surface, #fff); }
 .resource-group[data-group="storage"] { grid-column: 1 / -1; }
 .resource-group[data-group="storage"] .resource-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }

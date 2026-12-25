@@ -1,6 +1,7 @@
 import { runtimeConfig } from '@/config/runtime'
 import type { AutomationPipeline } from '@/domain/automation-pipeline'
 import type { RunRecord } from '@/domain/run-record'
+import { recordEnvironmentLogin } from '@/services/environments/environment-login-status'
 import type { PipelineExecutionSnapshot, AutomationPipelineExecutionDependencies, AutomationPipelineExecutionService, AutomationPipelineStopResult } from './automation-pipeline-execution-service'
 
 interface Options { fetcher?: typeof fetch; runnerBaseUrl?: string; pollIntervalMs?: number; requestTimeoutMs?: number; idFactory?: () => string }
@@ -58,8 +59,13 @@ export class HttpAutomationPipelineExecutionService implements AutomationPipelin
   ): Promise<RunRecord> {
     const environment = (await this.dependencies.environments.list()).find(item => item.id === environmentId)
     if (!environment || !environment.enabled) throw new Error('请选择可用的运行环境')
-    const session = environment.auth.strategy === 'reuse-session' ? await this.dependencies.environmentSessions?.get(environment) : undefined
-    if (environment.auth.strategy === 'reuse-session' && !session) throw new Error('当前环境没有匹配的登录态，请到环境管理导入')
+    const session = environment.auth.strategy === 'reuse-session'
+      ? await recordEnvironmentLogin(this.dependencies.environmentLoginStatuses, environment.id, async () => {
+        const saved = await this.dependencies.environmentSessions?.get(environment)
+        if (!saved) throw new Error('当前环境没有匹配的登录态，请到环境管理导入')
+        return saved
+      }, () => null)
+      : undefined
     const execution: PipelineExecutionSnapshot = { id: executionId, pipelineId: pipeline.id, pipelineName: pipeline.name,
       environment: { id: environment.id, name: environment.name, code: environment.code, apiBaseUrl: environment.apiBaseUrl },
       phase: 'submitting', scriptIds: pipeline.steps.map(step => step.scriptId) }

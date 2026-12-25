@@ -6,11 +6,12 @@ import { Promotion } from '@element-plus/icons-vue'
 import type { TestEnvironment } from '@/domain/environment'
 import type { EnvironmentLoginResult } from '@/domain/environment-login'
 import { services } from '@/services/container'
+import { recordEnvironmentLogin } from '@/services/environments/environment-login-status'
 import { prepareEnvironmentSession, type EnvironmentSession } from '@/services/environments/local-environment-session.service'
 import EnvironmentLoginResultDialog from './EnvironmentLoginResultDialog.vue'
 
 const props = defineProps<{ modelValue: boolean; environment: TestEnvironment | null }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; changed: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; changed: []; loginTested: [] }>()
 const token = ref('')
 const accountLabel = ref('')
 const expiresAt = ref('')
@@ -78,13 +79,15 @@ async function testLogin(): Promise<void> {
   activeTest.value = request
   try {
     const session = prepareEnvironmentSession(environment, sessionDraft())
-    const result = await services.environmentLogin.login(environment, session)
+    const result = await recordEnvironmentLogin(services.environmentLoginStatuses, environment.id,
+      () => services.environmentLogin.login(environment, session), result => result.businessSuccess)
     if (activeTest.value !== request) return
     loginResult.value = result
     resultVisible.value = true
   } catch (error) {
     if (activeTest.value === request) ElMessage.error(error instanceof Error ? error.message : '登录测试失败')
   } finally {
+    emit('loginTested')
     if (activeTest.value === request) activeTest.value = null
   }
 }

@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { AppSettingsStore } from './app-settings-store.mjs'
 import { PipelineRunner } from './pipeline-runner.mjs'
 import { RunRecordFileStore } from './run-record-store.mjs'
 import { createRunnerServer } from './server.mjs'
@@ -118,6 +119,27 @@ test('login failure never executes a step and secrets are absent from history', 
   const { record } = await finish(runner, records, data)
   assert.equal(calls.length, 0); assert.equal(record.failureStage, 'login'); assert.equal(record.counts.skipped, 3)
   assert.ok(!JSON.stringify(record).includes('fixture-password'))
+})
+
+test('a login-status persistence failure does not change the pipeline authentication result', async t => {
+  const outcomes = []
+  const { runner, records, calls } = await fixture(t, {
+    login: async environment => {
+      if (environment.code === 'REJECT') throw new Error('fixture auth rejection')
+      return { token: 'fixture-token', scheme: 'Bearer' }
+    },
+    recordLoginStatus: status => { outcomes.push(status); throw new Error('fixture disk failure') },
+  })
+  assert.equal((await finish(runner, records)).record.status, 'passed')
+  const denied = input('pipeline-run-0002'); denied.environment.code = 'REJECT'
+  const { record } = await finish(runner, records, denied)
+  assert.equal(record.status, 'failed')
+  assert.equal(record.failureStage, 'login')
+  assert.equal(calls.length, 3)
+  assert.deepEqual(outcomes.map(({ completedAt, ...status }) => {
+    assert.ok(Number.isSafeInteger(completedAt))
+    return status
+  }), [{ environmentId: 'env-test', successful: true }, { environmentId: 'env-test', successful: false }])
 })
 
 for (const phase of ['login', 'script']) {
@@ -393,6 +415,7 @@ async function apiFixture(t, options = {}) {
   const f = await fixture(t)
   const server = createRunnerServer({ runRecordStore: f.records, scriptConfigRepository: { get: async id => f.configs.find(config => config.id === id) },
     validateRequest: payload => ({ scriptId: payload.scriptId, executionId: payload.executionId }),
+    appSettingsStore: new AppSettingsStore({ directory: join(f.directory, 'settings') }),
     executeScript: async () => success({ formId: 'new-form' }), pipelineLogin: async () => ({ token: 'fixture-token', scheme: 'Bearer' }),
     recordMaintenanceIntervalMs: 10, cancellationWaitTimeoutMs: 100, ...options })
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
@@ -405,6 +428,29 @@ async function until(read, predicate) {
   for (let i = 0; i < 200; i++) { const value = await read(); if (predicate(value)) return value; await new Promise(r => setTimeout(r, 10)) }
   throw new Error('fixture condition timed out')
 }
+
+test('HTTP login status shares web and pipeline reports without treating script failure as auth failure', async t => {
+  const f = await apiFixture(t, {
+    pipelineLogin: async environment => {
+      if (environment.id === 'env-denied') throw new Error('fixture auth rejection')
+      return { token: 'fixture-token', scheme: 'Bearer' }
+    },
+    executeScript: async () => { throw new Error('fixture script failure') },
+  })
+  assert.equal((await f.post('/environment-login-status', { environmentId: 'env-test', successful: false, completedAt: 1 })).status, 200)
+  const data = input()
+  const denied = input('pipeline-run-0002'); denied.environment.id = 'env-denied'
+  const since = Date.now()
+  for (const execution of [data, denied]) {
+    assert.equal((await f.post('/pipeline-executions', execution)).status, 202)
+    assert.equal((await until(() => f.records.get(execution.executionId), record => record.status !== 'running')).status, 'failed')
+  }
+  const { statuses } = await (await fetch(f.url + '/environment-login-status')).json()
+  assert.equal(statuses['env-test'].successful, true)
+  assert.equal(statuses['env-denied'].successful, false)
+  assert.ok(statuses['env-test'].completedAt >= since)
+  assert.ok(statuses['env-denied'].completedAt >= since)
+})
 
 test('HTTP acceptance detaches from client, streams counts/logs, locks direct runs and completes without polling', async t => {
   const release = deferred(); let calls = 0
@@ -441,6 +487,7 @@ test('HTTP cancel before registration and cancel during login persist interrupti
   const cancelled = await (await f.post(`/executions/${data.executionId}/cancel`)).json()
   assert.equal(cancelled.pipelineFound, true)
   assert.equal((await f.records.get(data.executionId)).status, 'interrupted')
+  assert.deepEqual(await (await fetch(f.url + '/environment-login-status')).json(), { statuses: {} })
 })
 
 test('HTTP stop accepted during terminal write persists interruption and stays idempotent', async t => {

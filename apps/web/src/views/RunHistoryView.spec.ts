@@ -12,6 +12,7 @@ import {
   type ComputedRef,
   type PropType,
 } from 'vue'
+import { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const serviceMocks = vi.hoisted(() => ({
@@ -254,10 +255,26 @@ afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount()
   document.body.replaceChildren()
   vi.clearAllMocks()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
 describe('RunHistoryView', () => {
+  it('copies only the selected row batch number without opening detail', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
+    const root = await mountView([runRecord('first', 'passed'), runRecord('second', 'failed')])
+
+    root.querySelector<HTMLButtonElement>('button[aria-label="复制批次号 RUN-SECOND"]')!.click()
+    await flushView()
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('RUN-SECOND')
+    expect(success).toHaveBeenCalledWith('批次号已复制')
+    expect(serviceMocks.get).not.toHaveBeenCalled()
+  })
+
   it('shows the five summary metrics and filters from each outcome metric', async () => {
     const root = await mountView([
       runRecord('passed', 'passed'),

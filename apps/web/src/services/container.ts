@@ -4,6 +4,7 @@ import type { DashboardService } from './dashboard/dashboard-service'
 import { LocalDashboardService } from './dashboard/local-dashboard.service'
 import type { EnvironmentService } from './environments/environment-service'
 import type { EnvironmentLoginService } from './environments/environment-login-service'
+import { HttpEnvironmentLoginStatusService, type EnvironmentLoginStatusService } from './environments/environment-login-status'
 import { FetchEnvironmentLoginService } from './environments/fetch-environment-login.service'
 import type { EnvironmentSessionService } from './environments/local-environment-session.service'
 import { LocalScriptService } from './scripts/local-script.service'
@@ -27,6 +28,7 @@ export interface ServiceContainer {
   automationPipelines: AutomationPipelineService
   dashboard: DashboardService
   environmentLogin: EnvironmentLoginService
+  environmentLoginStatuses: EnvironmentLoginStatusService
   environmentSessions: EnvironmentSessionService
   environments: EnvironmentService
   runtimeVariables: RuntimeVariableService
@@ -40,10 +42,12 @@ const scripts = new LocalScriptService()
 const { environments, automationPipelines, environmentSessions, runHistoryTabs } = createSettingsServices()
 const runRecords = new HttpRunRecordService()
 const environmentLogin = new FetchEnvironmentLoginService()
+const environmentLoginStatuses = new HttpEnvironmentLoginStatusService()
 const runtimeVariables = new SessionRuntimeVariableService()
 const automationPipelineExecution = new HttpAutomationPipelineExecutionService({
   environments,
   environmentLogin,
+  environmentLoginStatuses,
   environmentSessions,
   runtimeVariables,
   scripts,
@@ -56,6 +60,7 @@ export const services: ServiceContainer = Object.freeze({
   automationPipelines,
   dashboard: new LocalDashboardService(scripts, environments, runRecords),
   environmentLogin,
+  environmentLoginStatuses,
   environmentSessions,
   environments,
   runtimeVariables,

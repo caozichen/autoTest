@@ -24,6 +24,7 @@ import { ElMessage } from 'element-plus'
 
 import AssertionModuleChart from '@/components/AssertionModuleChart.vue'
 import AssertionOutcomeChart from '@/components/AssertionOutcomeChart.vue'
+import CopyRunBatchIdButton from '@/components/CopyRunBatchIdButton.vue'
 import type {
   RunRecord,
   RunRecordLogLevel,
@@ -623,7 +624,10 @@ function failureStageLabel(stage: RunRecord['failureStage']): string {
     <div v-if="record" class="record-detail">
       <header class="detail-header">
         <div class="detail-header__identity">
-          <span class="detail-header__eyebrow">RUN DETAIL / {{ record.displayId }}</span>
+          <div class="detail-header__batch">
+            <span class="detail-header__eyebrow">RUN DETAIL / {{ record.displayId }}</span>
+            <CopyRunBatchIdButton :display-id="record.displayId" />
+          </div>
           <h2>{{ record.name }}</h2>
           <p>{{ record.environment.name }} · {{ record.browser }} · 手动触发</p>
         </div>
@@ -1259,7 +1263,8 @@ function failureStageLabel(stage: RunRecord['failureStage']): string {
 .record-detail { min-width: 0; color: var(--color-text-primary, #1f2a44); }
 .detail-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 0 0 16px; border-bottom: 1px solid var(--color-border, #e5ebf3); }
 .detail-header__identity { min-width: 0; }
-.detail-header__eyebrow { color: var(--color-primary, #2563eb); font-size: var(--font-caption); font-weight: 700; }
+.detail-header__batch { display: flex; align-items: center; gap: 4px; }
+.detail-header__eyebrow { color: var(--color-primary, #2563eb); font-size: var(--font-caption); font-weight: 700; overflow-wrap: anywhere; }
 .detail-header h2 { margin: 5px 0 0; color: var(--color-text-primary, #1f2a44); font-size: var(--font-subtitle); overflow-wrap: anywhere; }
 .detail-header p { margin: 5px 0 0; color: var(--color-text-secondary, #64748b); font-size: var(--font-sm); }
 .detail-header__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }

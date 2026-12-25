@@ -618,6 +618,29 @@ afterEach(() => {
 })
 
 describe('RunRecordDetailDrawer', () => {
+  it('copies the current batch number and reports clipboard failures', async () => {
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const success = vi.spyOn(ElMessage, 'success').mockReturnValue({ close: vi.fn() })
+    const error = vi.spyOn(ElMessage, 'error').mockReturnValue({ close: vi.fn() })
+    const record = ref(runRecord())
+    const { root, visible } = mountDrawer(record)
+
+    root.querySelector<HTMLButtonElement>('button[aria-label="复制批次号 RUN-20260904-000001"]')!.click()
+    await nextTick()
+    expect(writeText).toHaveBeenNthCalledWith(1, 'RUN-20260904-000001')
+    expect(success).toHaveBeenCalledOnce()
+
+    record.value = { ...record.value, displayId: 'RUN-20260904-000002' }
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('button[aria-label="复制批次号 RUN-20260904-000002"]')!.click()
+    await nextTick()
+    expect(writeText).toHaveBeenNthCalledWith(2, 'RUN-20260904-000002')
+    expect(error).toHaveBeenCalledOnce()
+    expect(success).toHaveBeenCalledOnce()
+    expect(visible.value).toBe(true)
+  })
+
   it('only offers force stop for a running record and emits the selected record', async () => {
     const record = ref<RunRecord | null>(runRecord())
     const stopping = ref(false)

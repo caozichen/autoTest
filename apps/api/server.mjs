@@ -23,6 +23,7 @@ import { executeRegisteredScript, validateRegisteredRunRequest, scriptRuntimeDia
 import { WEB_ORIGINS } from '../../shared/local-services.mjs'
 import { createRunnerResourceSampler } from './runner-resources.mjs'
 import { AppSettingsStore } from './app-settings-store.mjs'
+import { EnvironmentLoginStatusStore, parseEnvironmentLoginStatus } from './environment-login-status-store.mjs'
 
 const DEFAULT_HOST = '127.0.0.1'
 const DEFAULT_PORT = 4310
@@ -277,6 +278,7 @@ function parseCancellationReason(payload) {
 
 export function createRunnerServer({
   appSettingsStore = new AppSettingsStore(),
+  environmentLoginStatusStore = new EnvironmentLoginStatusStore({ directory: appSettingsStore.directory }),
   allowedOrigins = defaultAllowedOrigins,
   executeScript,
   validateRequest,
@@ -330,6 +332,7 @@ export function createRunnerServer({
     records: storedRunRecords, configs: storedScriptConfigs, executeStep: executePipelineStep,
     pendingCancellation: id => pendingExecutionCancellations.get(id),
     scriptBusy: (scriptId, environment) => [...activeRuns.values()].some(run => run.scriptId === scriptId && !run.settled && sameExecutionEnvironment(run.environment, environment)),
+    recordLoginStatus: status => environmentLoginStatusStore.record(status),
     ...(pipelineLogin ? { login: pipelineLogin } : {}),
   })
 
@@ -728,6 +731,25 @@ export function createRunnerServer({
       sendJson(response, 200, snapshot, origin)
     } catch (error) {
       sendJson(response, error.statusCode ?? 500, { error: error.statusCode ? error.message : '本地配置保存失败，请检查磁盘空间和文件权限' }, origin)
+    }
+    return
+  }
+
+  if (pathname === '/environment-login-status') {
+    try {
+      if (request.method === 'GET') {
+        response.setHeader('Cache-Control', 'no-store')
+        sendJson(response, 200, { statuses: await environmentLoginStatusStore.read() }, origin)
+      } else if (request.method === 'POST') {
+        const status = parseEnvironmentLoginStatus(await readJson(request, 4 * 1024))
+        await environmentLoginStatusStore.record(status)
+        sendJson(response, 200, {}, origin)
+      } else {
+        sendJson(response, 405, { error: '环境登录状态接口不支持此请求方法' }, origin)
+      }
+    } catch (error) {
+      const statusCode = error.statusCode === 400 || error.statusCode === 413 ? error.statusCode : 500
+      sendJson(response, statusCode, { error: statusCode === 500 ? '环境登录状态存储失败' : error.message }, origin)
     }
     return
   }

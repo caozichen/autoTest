@@ -22,6 +22,7 @@ describe('reusable environment authentication', () => {
   let sessions: LocalEnvironmentSessionService
   let runtimeVariables: SessionRuntimeVariableService
   const login = vi.fn()
+  const statuses = { list: vi.fn(), save: vi.fn() }
 
   beforeEach(async () => {
     environment = (await new LocalEnvironmentService(new MemoryStorage()).list())[0]!
@@ -30,6 +31,7 @@ describe('reusable environment authentication', () => {
     sessions = new LocalEnvironmentSessionService(storage)
     runtimeVariables = new SessionRuntimeVariableService(new MemoryStorage())
     login.mockReset()
+    statuses.save.mockReset().mockResolvedValue(undefined)
     login.mockResolvedValue({ businessSuccess: true })
   })
 
@@ -37,6 +39,7 @@ describe('reusable environment authentication', () => {
     return authenticateEnvironment(target, {
       environmentSessions: sessions,
       environmentLogin: { login },
+      environmentLoginStatuses: statuses,
       runtimeVariables,
     })
   }
@@ -59,6 +62,7 @@ describe('reusable environment authentication', () => {
     const authenticated = await authenticate()
     expect(login).toHaveBeenCalledExactlyOnceWith(environment, sessions.get(environment))
     expect(authenticated).toMatchObject({ value: 'example-token', secret: true, sourceEnvironmentId: environment.id })
+    expect(statuses.save).toHaveBeenCalledExactlyOnceWith(environment.id, { successful: true, completedAt: expect.any(Number) })
     const context = buildScriptRunContext(environment, runtimeVariables, authenticated!)
     expect(context.extraHTTPHeaders).toEqual({ Authorization: 'Bearer example-token' })
     expect(context.variables.AUTH_TOKEN).toBe('example-token')
@@ -72,6 +76,7 @@ describe('reusable environment authentication', () => {
     sessions.save(environment, { token: 'existing-token', accountLabel: '' })
     login.mockResolvedValue(result)
     await expect(authenticate()).rejects.toThrow('校验失败')
+    expect(statuses.save).toHaveBeenCalledExactlyOnceWith(environment.id, { successful: false, completedAt: expect.any(Number) })
     expect(runtimeVariables.list()).toEqual([])
   })
 
@@ -81,12 +86,13 @@ describe('reusable environment authentication', () => {
     login.mockImplementation(() => new Promise(done => { resolve = done }))
     let cancelled = false
     const pending = authenticateEnvironment(environment, { environmentSessions: sessions,
-      environmentLogin: { login }, runtimeVariables }, () => cancelled)
+      environmentLogin: { login }, environmentLoginStatuses: statuses, runtimeVariables }, () => cancelled)
     await vi.waitFor(() => expect(login).toHaveBeenCalledOnce())
     expect(runtimeVariables.list()).toEqual([])
     cancelled = true
     resolve({ businessSuccess: true })
     expect(await pending).toBeNull()
+    expect(statuses.save).not.toHaveBeenCalled()
     expect(runtimeVariables.list()).toEqual([])
   })
 
@@ -123,6 +129,15 @@ describe('reusable environment authentication', () => {
     expect(runtimeVariables.get('AUTH_TOKEN')).not.toBeNull()
     await expect(authenticate()).rejects.toThrow('没有匹配的登录态')
     expect(login).not.toHaveBeenCalled()
+    expect(statuses.save).toHaveBeenLastCalledWith(environment.id, { successful: false, completedAt: expect.any(Number) })
+  })
+
+  it('does not change the login result if storing its status fails', async () => {
+    sessions.save(environment, { token: 'regular-token', accountLabel: '' })
+    statuses.save.mockRejectedValue(new Error('Runner unavailable'))
+    await expect(authenticate()).resolves.toMatchObject({ value: 'regular-token' })
+    login.mockRejectedValue(new Error('actual login error'))
+    await expect(authenticate()).rejects.toThrow('actual login error')
   })
 
   it('updates accounts explicitly and survives clearing ephemeral runtime variables', async () => {

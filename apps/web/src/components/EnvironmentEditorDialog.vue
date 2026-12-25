@@ -23,6 +23,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   save: [draft: EnvironmentDraft]
   sessionChanged: []
+  loginTested: []
 }>()
 
 const formRef = ref<FormInstance>()
@@ -392,6 +393,7 @@ async function submit(): Promise<void> {
     v-model="sessionVisible"
     :environment="sessionEnvironment"
     @changed="emit('sessionChanged')"
+    @login-tested="emit('loginTested')"
   />
 </template>
 
